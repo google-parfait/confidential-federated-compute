@@ -1,0 +1,49 @@
+# Why this patch is needed:
+#   When `tensorflow` is built as an external Bzlmod module with
+#   `--features=external_include_paths` enabled (set in `.bazelrc.common`),
+#   `rules_cc` places external repositories' public and virtual include paths in
+#   `CcInfo.compilation_context.external_includes`. In TensorFlow v2.22.0,
+#   `_transitive_parameters_library_impl` in `xla/tsl/transitive_dependencies.bzl`
+#   did not forward `external_includes` (and `cc_common.create_compilation_context`
+#   restricts `external_includes` to `rules_cc`'s private allowlist), causing
+#   `//tensorflow/core:framework_headers_lib` to drop transitive Eigen and
+#   protobuf include paths.
+#
+# What it does:
+#   Propagates `dep[CcInfo].compilation_context.external_includes` into
+#   `system_includes` in `_transitive_parameters_library_impl`.
+#
+# Source:
+#   Backported from TensorFlow / OpenXLA commit
+#   ce73945972ea54df2a2e0f78a1413ff336a5342b (not in v2.22.0):
+#   https://github.com/tensorflow/tensorflow/commit/ce73945972ea54df2a2e0f78a1413ff336a5342b
+#
+# When it can be removed:
+#   Once `@org_tensorflow` is updated to a release containing commit
+#   ce73945972e (e.g., v2.23.0).
+
+diff --git a/xla/tsl/transitive_dependencies.bzl b/xla/tsl/transitive_dependencies.bzl
+--- a/xla/tsl/transitive_dependencies.bzl
++++ b/xla/tsl/transitive_dependencies.bzl
+@@ -28,8 +28,20 @@ def _transitive_parameters_library_impl(ctx):
+     defines = depset(
+         transitive = [dep[CcInfo].compilation_context.defines for dep in ctx.attr.original_deps],
+     )
++
++    # Propagate external_includes via system_includes because
++    # cc_common.create_compilation_context restricts external_includes to
++    # rules_cc's private allowlist, and when the external_include_paths feature
++    # is enabled, external repositories place all public and virtual include
++    # directories in CompilationContext.external_includes.
+     system_includes = depset(
+-        transitive = [dep[CcInfo].compilation_context.system_includes for dep in ctx.attr.original_deps],
++        transitive = [
++            dep[CcInfo].compilation_context.system_includes
++            for dep in ctx.attr.original_deps
++        ] + [
++            dep[CcInfo].compilation_context.external_includes
++            for dep in ctx.attr.original_deps
++        ],
+     )
+     includes = depset(
+         transitive = [dep[CcInfo].compilation_context.includes for dep in ctx.attr.original_deps],

@@ -12,6 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-package(default_visibility = ["//visibility:private"])
+package(default_visibility = ["//visibility:public"])
 
 licenses(["notice"])
+
+# Exposes the root module's `@dp_accounting` `http_archive` at
+# `@@//third_party/dp_accounting` so patched BUILD files inside
+# `@@federated-compute+` can depend on it under Bzlmod repo visibility.
+alias(
+    name = "dp_accounting",
+    actual = "@dp_accounting//dp_accounting",
+)

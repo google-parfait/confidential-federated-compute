@@ -32,11 +32,6 @@ trusted_py_runtime(
     py_deps = [
         "//program_executor_tee/program_context:program_runner",
     ],
-    source_repo_names = [
-        "federated_compute",
-        "org_tensorflow_federated",
-        "oak",
-    ],
 )
 
 cc_library(
@@ -231,7 +226,7 @@ oci_image(
     # will be able to find its runfiles properly.
     entrypoint = ["program_executor_tee/root_main_basic"],
     tars = [":root_basic_tar"],
-    workdir = "/root_main_basic.runfiles/__main__/",
+    workdir = "/root_main_basic.runfiles/_main/",
 )
 
 oci_runtime_bundle(
@@ -271,16 +266,6 @@ trusted_py_runtime(
         # Needed to save and restore model parameters (pytrees of arrays) as
         # Orbax checkpoints, e.g. weights sideloaded into programs.
         "@pypi//orbax_checkpoint",
-    ],
-    source_repo_names = [
-        "federated_language",
-        "federated_language_jax",
-        "federated_compute",
-        "org_tensorflow_federated",
-        "oak",
-        "jax_privacy",
-        "dp_accounting",
-        "optax",
     ],
 )
 
@@ -361,7 +346,7 @@ oci_image(
     # will be able to find its runfiles properly.
     entrypoint = ["program_executor_tee/root_main_xla"],
     tars = [":root_xla_tar"],
-    workdir = "/root_main_xla.runfiles/__main__/",
+    workdir = "/root_main_xla.runfiles/_main/",
 )
 
 oci_runtime_bundle(
@@ -436,7 +421,7 @@ oci_image(
     base = "@distroless_cc_debian12",
     entrypoint = ["program_executor_tee/worker_main_xla"],
     tars = [":worker_xla_tar"],
-    workdir = "/worker_main_xla.runfiles/__main__/",
+    workdir = "/worker_main_xla.runfiles/_main/",
 )
 
 oci_runtime_bundle(

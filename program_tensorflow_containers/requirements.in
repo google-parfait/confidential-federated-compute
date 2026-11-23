@@ -22,5 +22,5 @@ protobuf==6.33.1 # Match version of protobuf pulled in from source.
 pydantic
 pyyaml
 scipy
-tensorflow-cpu>=2.21.0,==2.21.*
+tensorflow-cpu==2.22.0
 tqdm>=4.64.0,==4.64.*

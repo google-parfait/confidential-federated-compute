@@ -128,17 +128,6 @@ trusted_py_runtime(
         "@pypi//jax",
         "@pypi//jaxlib",
     ],
-    source_repo_names = [
-        "confidential_federated_compute_program",
-        "dp_accounting",
-        "dpsynth",
-        "federated_language",
-        "federated_compute",
-        "jax_privacy",
-        "optax",
-        "org_tensorflow_federated",
-        "oak",
-    ],
 )
 
 cc_library(
@@ -208,10 +197,10 @@ cc_binary(
         # to include the path of libpython since the Bazel _solib symlink will
         # be missing. Note: $(PYTHONHOME) ends in a slash, and the linker does
         # not collapse double slashes.
-        "-Wl,-rpath,/main.runfiles/__main__/$(PYTHONHOME)lib",
+        "-Wl,-rpath,/main.runfiles/_main/$(PYTHONHOME)lib",
         # Additionally we need the search path for `libz`, required by `numpy`,
         # which is at the toplevel due to the `data` dep above.
-        "-Wl,-rpath,/main.runfiles/__main__",
+        "-Wl,-rpath,/main.runfiles/_main",
         # Enable transitive lookups (e.g. libz required by numpy) to search the
         # rpath.
         "-Wl,--disable-new-dtags",
@@ -260,7 +249,7 @@ cc_binary(
 
 _EXCLUSION_LIST = [
     # C++ header files in python tensorflow
-    "external/pypi_tensorflow_cpu/site-packages/tensorflow/include/",
+    "site-packages/tensorflow/include/",
     # Duplicate libpython in Bazel solib symlinks directory
     "_solib_k8/",
     # Test directories
@@ -288,7 +277,7 @@ oci_image(
     # will be able to find its runfiles properly.
     entrypoint = ["./main"],
     tars = [":tar"],
-    workdir = "/main.runfiles/__main__/",
+    workdir = "/main.runfiles/_main/",
 )
 
 oci_runtime_bundle(
@@ -317,7 +306,7 @@ oci_image(
     # will be able to find its runfiles properly.
     entrypoint = ["./worker_main_tensorflow"],
     tars = [":worker_tar"],
-    workdir = "/worker_main_tensorflow.runfiles/__main__/",
+    workdir = "/worker_main_tensorflow.runfiles/_main/",
 )
 
 oci_runtime_bundle(

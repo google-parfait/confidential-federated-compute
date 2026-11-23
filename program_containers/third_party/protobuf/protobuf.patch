@@ -1,0 +1,156 @@
+# Why this patch is needed:
+#   1. In BCR `protobuf` 33.1, `@com_google_protobuf//python:proto_api` (used by
+#      `pybind11_protobuf`) and Python extension macros reference
+#      `@system_python//:python_headers` and `@system_python//*` config
+#      settings, but `protobuf`'s MODULE.bazel marks `system_python` as
+#      `dev_dependency = True` (and `single_version_override` reads MODULE.bazel
+#      from BCR before applying archive patches, so MODULE.bazel cannot be
+#      patched via `single_version_override`).
+#   2. XLA and TensorFlow depend on a public `@com_google_protobuf//:arena`
+#      alias and fail to compile `EnumTraitsImpl::Undefined` in `message_lite.h`
+#      as an incomplete type under Clang 19+.
+#
+# What it does:
+#   1. Replaces `@system_python//:python_headers` with hermetic
+#      `@rules_python//python/cc:current_py_cc_headers` and removes
+#      `@system_python` `target_compatible_with` constraints in `python/*`.
+#   2. Exposes a public `//:arena` alias in `BUILD.bazel` and completes
+#      `struct Undefined {};` in `src/google/protobuf/message_lite.h`.
+#
+# Source:
+#   - `BUILD.bazel` (`//:arena`) and `src/google/protobuf/message_lite.h` hunks
+#     are copied from OpenXLA / TensorFlow v2.22.0 (rebased onto 33.1):
+#     https://github.com/tensorflow/tensorflow/blob/v2.22.0/third_party/xla/third_party/protobuf/protobuf_arena.patch
+#     https://github.com/tensorflow/tensorflow/blob/v2.22.0/third_party/xla/third_party/protobuf/fix_message_lite_incomplete_type.patch
+#   - The `python/*` hunks adapt the hermetic headers fix from TensorFlow
+#     commit 08e1bca27b8a6cd9e6971ecd3d0f15a6ef9c43b6 directly to `python/*.bzl`
+#     so `MODULE.bazel` does not need to be patched:
+#     https://github.com/tensorflow/tensorflow/blob/08e1bca27b8a6cd9e6971ecd3d0f15a6ef9c43b6/third_party/protobuf/bazel9.patch
+#
+# When it can be removed:
+#   - The `python/*` hunks can be removed once upstream `protobuf` migrates
+#     `//python:proto_api` off the dev-only `@system_python` repo to hermetic
+#     `rules_python` headers (https://github.com/protocolbuffers/protobuf/issues/14313).
+#   - The `//:arena` and `message_lite.h` hunks can be removed once upstream
+#     `protobuf` / XLA / TensorFlow no longer require them.
+
+diff --git BUILD.bazel BUILD.bazel
+--- BUILD.bazel
++++ BUILD.bazel
+@@ -396,6 +396,12 @@ alias(
+     visibility = ["//visibility:public"],
+ )
+ 
++alias(
++    name = "arena",
++    actual = "//src/google/protobuf:arena",
++    visibility = ["//visibility:public"],
++)
++
+ alias(
+     name = "protobuf_nowkt",
+     actual = "//src/google/protobuf",
+diff --git python/BUILD.bazel python/BUILD.bazel
+--- python/BUILD.bazel
++++ python/BUILD.bazel
+@@ -104,8 +104,6 @@ selects.config_setting_group(
+ 
+ _message_target_compatible_with = {
+     "@platforms//os:windows": ["@platforms//:incompatible"],
+-    "@system_python//:none": ["@platforms//:incompatible"],
+-    "@system_python//:unsupported": ["@platforms//:incompatible"],
+     "//conditions:default": [],
+ }
+ 
+diff --git python/build_targets.bzl python/build_targets.bzl
+--- python/build_targets.bzl
++++ python/build_targets.bzl
+@@ -100,7 +100,7 @@ def build_targets(name):
+         ],
+         deps = select({
+             "//conditions:default": [],
+-            ":use_fast_cpp_protos": ["@system_python//:python_headers"],
++            ":use_fast_cpp_protos": ["@rules_python//python/cc:current_py_cc_headers"],
+         }),
+     )
+ 
+@@ -153,7 +153,7 @@ def build_targets(name):
+             "@abseil-cpp//absl/strings",
+         ] + select({
+             "//conditions:default": [],
+-            ":use_fast_cpp_protos": ["@system_python//:python_headers"],
++            ":use_fast_cpp_protos": ["@rules_python//python/cc:current_py_cc_headers"],
+         }),
+     )
+ 
+@@ -478,7 +478,7 @@ def build_targets(name):
+             "//src/google/protobuf/io",
+             "@abseil-cpp//absl/log:absl_check",
+             "@abseil-cpp//absl/status",
+-            "@system_python//:python_headers",
++            "@rules_python//python/cc:current_py_cc_headers",
+         ],
+     )
+ 
+@@ -492,7 +492,6 @@ def build_targets(name):
+         env = {"PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION": "python"},
+         failure_list = "//conformance:failure_list_python.txt",
+         target_compatible_with = select({
+-            "@system_python//:none": ["@platforms//:incompatible"],
+             ":use_fast_cpp_protos": ["@platforms//:incompatible"],
+             "//conditions:default": [],
+         }),
+@@ -507,7 +506,6 @@ def build_targets(name):
+         env = {"PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION": "cpp"},
+         failure_list = "//conformance:failure_list_python_cpp.txt",
+         target_compatible_with = select({
+-            "@system_python//:none": ["@platforms//:incompatible"],
+             ":use_fast_cpp_protos": [],
+             "//conditions:default": ["@platforms//:incompatible"],
+         }),
+@@ -521,7 +519,6 @@ def build_targets(name):
+         env = {"PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION": "upb"},
+         failure_list = "//conformance:failure_list_python_upb.txt",
+         target_compatible_with = select({
+-            "@system_python//:none": ["@platforms//:incompatible"],
+             ":use_fast_cpp_protos": ["@platforms//:incompatible"],
+             "//conditions:default": [],
+         }),
+diff --git python/internal.bzl python/internal.bzl
+--- python/internal.bzl
++++ python/internal.bzl
+@@ -153,9 +153,6 @@ def internal_py_test(deps = [], **kwargs):
+             "//python:python_test_lib",
+             "@com_google_absl_py//absl/testing:parameterized",
+         ],
+-        target_compatible_with = select({
+-            "@system_python//:supported": [],
+-            "//conditions:default": ["@platforms//:incompatible"],
+-        }),
++        target_compatible_with = [],
+         **kwargs
+     )
+diff --git python/py_extension.bzl python/py_extension.bzl
+--- python/py_extension.bzl
++++ python/py_extension.bzl
+@@ -33,7 +33,7 @@ def py_extension(name, srcs, copts = [], deps = [], **kwargs):
+             "//python:full_api_3.9_win64": ["@nuget_python_x86-64_3.9.0//:python_full_api"],
+             "//python:limited_api_3.10_win32": ["@nuget_python_i686_3.10.0//:python_limited_api"],
+             "//python:limited_api_3.10_win64": ["@nuget_python_x86-64_3.10.0//:python_limited_api"],
+-            "//conditions:default": ["@system_python//:python_headers"],
++            "//conditions:default": ["@rules_python//python/cc:current_py_cc_headers"],
+         }),
+         **kwargs
+     )
+diff --git src/google/protobuf/message_lite.h src/google/protobuf/message_lite.h
+--- src/google/protobuf/message_lite.h
++++ src/google/protobuf/message_lite.h
+@@ -293,7 +293,7 @@ template <typename T>
+ using MessageTraits = decltype(MessageTraitsImpl::value<T>);
+ 
+ struct EnumTraitsImpl {
+-  struct Undefined;
++  struct Undefined {};
+   template <typename T>
+   static Undefined value;
+ };

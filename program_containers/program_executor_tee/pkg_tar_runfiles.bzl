@@ -29,7 +29,6 @@ def _pkg_runfiles_impl(ctx):
             paths.join(
                 ctx.attr.runfiles_prefix,
                 ctx.workspace_name,
-                file.owner.workspace_root,
                 file.short_path,
             ),
         )

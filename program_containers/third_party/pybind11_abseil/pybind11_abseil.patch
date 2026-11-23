@@ -1,0 +1,91 @@
+# Why this patch is needed:
+#   BCR only provides `pybind11_abseil` 202402.0 (newer than the pre-BCR commit
+#   previously pinned in WORKSPACE). Version 202402.0 removed in-process
+#   `ImportStatusModule(bypass_regular_import=true)`, forcing callers to import
+#   a standalone `pybind11_abseil.status` Python extension, which breaks our
+#   embedded pybind11 extensions (TensorFlow v2.22.0's MODULE.bazel noted
+#   this as `# TODO: Fix the incompatibility with wheel tests`).
+#
+# What it does:
+#   Restores in-process registration of Abseil status bindings in
+#   `ImportStatusModule(bool bypass_regular_import = true)`.
+#
+# Source:
+#   Copied from `tensorflow/tensorflow` Bzlmod commit
+#   08e1bca27b8a6cd9e6971ecd3d0f15a6ef9c43b6 (not in v2.22.0):
+#   https://github.com/tensorflow/tensorflow/blob/08e1bca27b8a6cd9e6971ecd3d0f15a6ef9c43b6/third_party/pybind11_abseil.patch
+#   (which ported OpenXLA's WORKSPACE patch
+#   `third_party/pybind11_abseil/status.patch` onto BCR 202402.0).
+#
+# When it can be removed:
+#   - Once TensorFlow is updated to a release containing 08e1bca27b8 (e.g.,
+#     v2.23.0), `program_tensorflow_containers` can reference
+#     `@@tensorflow+//third_party:pybind11_abseil.patch` directly, and this
+#     file can be dropped completely once upstream callers stop using
+#     `bypass_regular_import=true`.
+
+diff --git a/pybind11_abseil/BUILD b/pybind11_abseil/BUILD
+--- a/pybind11_abseil/BUILD
++++ b/pybind11_abseil/BUILD
+@@ -159,11 +159,15 @@
+     ],
+ )
+ 
+ pybind_library(
+     name = "import_status_module",
+     srcs = ["import_status_module.cc"],
+     hdrs = ["import_status_module.h"],
+-    data = ["status.so"],
++    deps = [
++        ":check_status_module_imported",
++        ":register_status_bindings",
++        "@com_google_absl//absl/status",
++    ],
+ )
+ 
+ pybind_library(
+diff --git a/pybind11_abseil/import_status_module.cc b/pybind11_abseil/import_status_module.cc
+--- a/pybind11_abseil/import_status_module.cc
++++ b/pybind11_abseil/import_status_module.cc
+@@ -1,6 +1,10 @@
+ #include "pybind11_abseil/import_status_module.h"
+ 
+ #include <pybind11/pybind11.h>
++
++#include "absl/status/status.h"
++#include "pybind11_abseil/check_status_module_imported.h"
++#include "pybind11_abseil/register_status_bindings.h"
+ 
+ namespace pybind11 {
+ namespace google {
+@@ -10,10 +14,16 @@
+     pybind11_fail("ImportStatusModule() PyGILState_Check() failure.");
+   }
+   if (bypass_regular_import) {
+-    throw std::runtime_error(
+-        "ImportStatusModule(bypass_regular_import=true) is no longer supported."
+-        " Please change the calling code to"
+-        " call this function without arguments.");
++    auto parent =
++        reinterpret_borrow<module_>(PyImport_AddModule("pybind11_abseil"));
++    auto m = reinterpret_borrow<module_>(PyImport_AddModule(
++        PYBIND11_TOSTRING(PYBIND11_ABSEIL_STATUS_MODULE_PATH)));
++    parent.attr("status") = m;
++    if (!internal::IsStatusModuleImported()) {
++      internal::RegisterStatusBindings(m);
++    }
++    // else no-op because bindings are already loaded.
++    return m;
+   }
+   return module_::import(PYBIND11_TOSTRING(PYBIND11_ABSEIL_STATUS_MODULE_PATH));
+ }
+diff --git a/pybind11_abseil/import_status_module.h b/pybind11_abseil/import_status_module.h
+--- a/pybind11_abseil/import_status_module.h
++++ b/pybind11_abseil/import_status_module.h
+@@ -22,5 +22,5 @@
+ // bypass_regular_import is deprecated and can only be false (enforced).
+-module_ ImportStatusModule(bool bypass_regular_import = false);
++module_ ImportStatusModule(bool bypass_regular_import = true);
+ 
+ }  // namespace google
+ }  // namespace pybind11

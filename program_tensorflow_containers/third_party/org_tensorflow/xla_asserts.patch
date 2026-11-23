@@ -1,6 +1,20 @@
---- third_party/xla/xla/ffi/attribute_map.cc	2026-05-20 10:49:47.114883837 -0700
-+++ third_party/xla/xla/ffi/attribute_map.cc	2026-05-20 10:50:08.789444210 -0700
-@@ -285,7 +285,7 @@
+# Why this patch is needed:
+#   `xla/ffi/attribute_map.cc` uses `static_assert(false, ...)` inside
+#   `if constexpr` else-branches (C++23 DR P2593R1), which is rejected in C++17
+#   mode under our LLVM 19.1.0 toolchain.
+#
+# What it does:
+#   Replaces `static_assert(false, ...)` with type-dependent
+#   `static_assert(!sizeof(U*), ...)`.
+#
+# When it can be removed:
+#   Once `llvm_toolchain` / `--cxxopt` supports P2593R1 without diagnostics
+#   (e.g., Clang 20+ or C++23 mode).
+
+diff --git a/xla/ffi/attribute_map.cc b/xla/ffi/attribute_map.cc
+--- a/xla/ffi/attribute_map.cc
++++ b/xla/ffi/attribute_map.cc
+@@ -287,7 +287,7 @@ xla::ffi::AttributeProto Attribute::ToProto() const {
          } else if constexpr (std::is_same_v<U, AttributesDictionary>) {
            *proto.mutable_dict() = value.ToProto();
          } else {
@@ -9,7 +23,7 @@
          }
        },
        AsVariant());
-@@ -320,7 +320,7 @@
+@@ -322,7 +322,7 @@ ScalarProto Scalar::ToProto() const {
          } else if constexpr (std::is_same_v<U, double>) {
            proto.set_f64(value);
          } else {
@@ -18,7 +32,7 @@
          }
        },
        AsVariant());
-@@ -408,7 +408,7 @@
+@@ -410,7 +410,7 @@ ArrayProto Array::ToProto() const {
            proto.mutable_f64()->mutable_values()->Assign(value.begin(),
                                                          value.end());
          } else {
@@ -27,7 +41,7 @@
          }
        },
        AsVariant());
-@@ -480,7 +480,7 @@
+@@ -482,7 +482,7 @@ FlatAttributeProto FlatAttribute::ToProto() const {
          } else if constexpr (std::is_same_v<U, std::string>) {
            proto.set_str(value);
          } else {

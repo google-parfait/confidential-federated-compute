@@ -14,21 +14,45 @@
 
 """Define rule enabling python execution with external dependencies."""
 
+load("@bazel_skylib//lib:paths.bzl", "paths")
+load("@rules_python//python:defs.bzl", "PyInfo")
+
 def _trusted_runtime_impl(ctx):
     """Implementation of trusted_py_runtime rule."""
-    py3_runtime = ctx.toolchains["@bazel_tools//tools/python:toolchain_type"].py3_runtime
+    py3_runtime = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime
 
     # Collect runfiles from the py3_runtime and the provided py deps.
     dep_runfiles = [dep[DefaultInfo].default_runfiles for dep in ctx.attr.py_deps]
     runfiles = ctx.runfiles(files = py3_runtime.files.to_list()).merge_all(dep_runfiles)
 
-    # Construct the PYTHONPATH from the provided py deps and source repos.
-    python_path = ""
-    dep_imports = [dep[PyInfo].imports for dep in ctx.attr.py_deps]
-    for path in depset(transitive = dep_imports).to_list():
-        python_path += "external/" + path + ":"
-    for source_repo in ctx.attr.source_repo_names:
-        python_path += "external/" + source_repo + ":"
+    py_home = paths.dirname(paths.dirname(py3_runtime.interpreter.short_path)) + "/"
+    py_repo_root = (
+        py3_runtime.interpreter.short_path[3:].split("/")[0] if py3_runtime.interpreter.short_path.startswith("../") else ""
+    )
+
+    # Construct PYTHONPATH relative to <runfiles>/<workspace_name> from the
+    # main repo ("."), explicit import roots (such as pip wheels), and external
+    # source/extension repository roots.
+    py_infos = [dep[PyInfo] for dep in ctx.attr.py_deps]
+    imports = depset(transitive = [info.imports for info in py_infos]).to_list()
+    repository_roots = {}
+    for source in depset(transitive = [info.transitive_sources for info in py_infos]).to_list():
+        if source.short_path.startswith("../"):
+            repository_roots[source.short_path[3:].split("/")[0]] = True
+    for dep in ctx.attr.py_deps:
+        for file in dep[DefaultInfo].default_runfiles.files.to_list():
+            if file.extension in ("py", "so", "pyd") and file.short_path.startswith("../"):
+                root = file.short_path[3:].split("/")[0]
+                if root != py_repo_root:
+                    repository_roots[root] = True
+
+    python_path_entries = ["."]
+    for path in imports:
+        python_path_entries.append("../" + path)
+    for root in sorted(repository_roots.keys()):
+        if not [i for i in imports if i == root or i.startswith(root + "/")]:
+            python_path_entries.append("../" + root)
+    python_path = ":".join(python_path_entries)
 
     return [
         DefaultInfo(runfiles = runfiles),
@@ -37,7 +61,7 @@ def _trusted_runtime_impl(ctx):
         # a trusted_py_runtime target via the `toolchains` attribute.
         platform_common.TemplateVariableInfo({
             "PYTHONPATH": python_path,
-            "PYTHONHOME": str(py3_runtime.interpreter.dirname.rstrip("bin")),
+            "PYTHONHOME": py_home,
         }),
     ]
 
@@ -49,13 +73,9 @@ trusted_py_runtime = rule(
             doc = """Python dependencies, including custom py_library targets
                      and targets installed via pip.""",
         ),
-        "source_repo_names": attr.string_list(
-            doc = """Names of source repos from the WORKSPACE file that are
-                     needed at runtime.""",
-        ),
     },
     toolchains = [
-        str(Label("@bazel_tools//tools/python:toolchain_type")),
+        "@rules_python//python:toolchain_type",
     ],
     doc = """A rule to collect python runfiles and environment variables needed
              to execute python code with external depenencies from C++. A

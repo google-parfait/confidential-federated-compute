@@ -12,6 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-package(default_visibility = ["//visibility:private"])
+package(default_visibility = ["//visibility:public"])
 
 licenses(["notice"])
+
+# Exposes the root module's `@jax_privacy` `http_archive` at
+# `@@//third_party/jax_privacy` so patched BUILD files inside
+# `@@federated-compute+` can depend on it under Bzlmod repo visibility.
+alias(
+    name = "jax_privacy",
+    actual = "@jax_privacy//jax_privacy",
+)

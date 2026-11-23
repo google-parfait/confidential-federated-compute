@@ -17,14 +17,7 @@ package(default_visibility = ["//visibility:public"])
 licenses(["notice"])
 
 exports_files([
-    "bazel8_workspace.patch",
-    "cython.patch",
-    "internal_visibility.patch",
-    "xla_xxd.patch",
-    "xla_copts.patch",
-    "xnnpack_typo.patch",
-    "xnnpack_amx.patch",
     "xla_asserts.patch",
-    "xla_custom_call_status.patch",
-    "xla_llvm.patch",
+    "xla_copts.patch",
+    "xla_transitive_dependencies.patch",
 ])
