@@ -131,7 +131,7 @@ NoiseClientSession::DelegateComputationInternal(
 
 absl::StatusOr<PlaintextMessage> NoiseClientSession::DelegateComputation(
     const PlaintextMessage& plaintext_request) {
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   auto status_or = DelegateComputationInternal(plaintext_request);
   if (!status_or.ok()) {
     ResetSession();

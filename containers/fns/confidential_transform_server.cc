@@ -63,7 +63,7 @@ absl::Status WriteCordToTempFile(std::string& file_path,
 absl::Status FnConfidentialTransform::StreamInitializeTransform(
     const google::protobuf::Any& configuration,
     const google::protobuf::Any& config_constraints) {
-  absl::WriterMutexLock l(&fn_factory_mutex_);
+  absl::WriterMutexLock l(fn_factory_mutex_);
   // The base class ensures tht the initialization can only be done once.
   CHECK(!fn_factory_.has_value());
   absl::flat_hash_map<std::string, std::string> write_configuration_map;
@@ -84,7 +84,7 @@ absl::Status FnConfidentialTransform::StreamInitializeTransform(
 
 absl::StatusOr<std::unique_ptr<confidential_federated_compute::Session>>
 FnConfidentialTransform::CreateSession() {
-  absl::ReaderMutexLock l(&fn_factory_mutex_);
+  absl::ReaderMutexLock l(fn_factory_mutex_);
   if (!fn_factory_.has_value()) {
     return absl::FailedPreconditionError(
         "Fn container must be initialized before creating Fns.");

@@ -54,7 +54,7 @@ grpc::Status WillowTransformService::Session(
     ServerContext* context,
     grpc::ServerReaderWriter<SessionResponse, SessionRequest>* stream) {
   {
-    absl::MutexLock l(&mutex_);
+    absl::MutexLock l(mutex_);
     if (!IsInitialized()) {
       return ToGrpcStatus(absl::FailedPreconditionError(
           "StreamInitialize must be called before Session."));
@@ -101,7 +101,7 @@ absl::Status WillowTransformService::StreamInitializeImpl(
   }
 
   {
-    absl::MutexLock l(&mutex_);
+    absl::MutexLock l(mutex_);
     if (IsInitialized()) {
       return absl::FailedPreconditionError(
           "StreamInitialize can only be called once.");
@@ -186,7 +186,7 @@ class ContextImpl : public Session::Context {
 
 absl::Status WillowTransformService::SessionImpl(SessionStream* stream) {
   {
-    absl::MutexLock l(&mutex_);
+    absl::MutexLock l(mutex_);
     if (!IsInitialized()) {
       return absl::FailedPreconditionError(
           "Initialize must be called before Session.");

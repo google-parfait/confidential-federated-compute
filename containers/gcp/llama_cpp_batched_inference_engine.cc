@@ -237,7 +237,7 @@ LlamaCppBatchedInferenceEngine::Tokenize(const std::string& prompt) {
 absl::StatusOr<BatchedInferenceResponse>
 LlamaCppBatchedInferenceEngine::DoBatchedInference(
     const BatchedInferenceRequest& request) {
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
 
   BatchedInferenceResponse response;
   if (request.requests().empty()) {

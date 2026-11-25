@@ -86,7 +86,7 @@ class AttestationTokenProviderImpl : public AttestationTokenProvider {
       absl::string_view nonce) override {
     // Serialize concurrent attestation requests and enforce minimum interval
     // between consecutive calls to avoid ITA rate limiting (HTTP 429).
-    absl::MutexLock lock(&mu_);
+    absl::MutexLock lock(mu_);
     absl::Time now = absl::Now();
     absl::Duration since_last = now - last_call_time_;
     if (since_last < kMinAttestationInterval) {

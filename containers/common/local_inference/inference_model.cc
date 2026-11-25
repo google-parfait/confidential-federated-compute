@@ -209,7 +209,7 @@ absl::StatusOr<std::string> InferenceModel::GenerateGemmaCpp(
   }
 
   // Serialize generation on this model's thread pool / MatMulEnv / KV cache.
-  absl::MutexLock lock(&gemma_model.mutex);
+  absl::MutexLock lock(gemma_model.mutex);
   if (gemma_model.kv_cache == nullptr) {
     try {
       gemma_model.kv_cache = std::make_unique<KVCache>(

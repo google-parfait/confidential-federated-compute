@@ -40,7 +40,7 @@ void PythonManager::ThreadLoop() {
   while (running_) {
     PythonTask task;
     {
-      absl::MutexLock lock(&queue_mutex_);
+      absl::MutexLock lock(queue_mutex_);
 
       // Wait until a task is available or shutdown is requested.
       while (task_queue_.empty() && running_) {
@@ -75,7 +75,7 @@ absl::Status PythonManager::ExecuteTask(std::function<void()> function) {
   PythonTask task = {.function = std::move(function),
                      .promise = std::move(promise)};
   {
-    absl::MutexLock lock(&queue_mutex_);
+    absl::MutexLock lock(queue_mutex_);
     task_queue_.push(std::move(task));
   }
   queue_cv_.Signal();  // Wake up the thread
