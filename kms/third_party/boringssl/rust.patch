@@ -1,11 +1,23 @@
-# Add build rules for Rust bindings.
+# Why this patch is needed:
+#   Upstream BoringSSL ships Rust crates (`bssl-crypto` and `bssl-sys`) without
+#   Bazel BUILD files or `rules_rust` / `rules_rust_bindgen` Bzlmod deps.
+#
+# What it does:
+#   Adds `rules_rust` and `rules_rust_bindgen` dependencies to `MODULE.bazel`
+#   and creates `rust/bssl-crypto/BUILD` and `rust/bssl-sys/BUILD`.
+#
+# When it can be removed:
+#   Once upstream BoringSSL includes Bazel BUILD rules and Bzlmod dependencies
+#   for its Rust crates.
+diff --git MODULE.bazel MODULE.bazel
 --- MODULE.bazel
 +++ MODULE.bazel
 @@ -36,1 +36,3 @@
  bazel_dep(name = "rules_license", version = "1.0.0")
-+bazel_dep(name = "rules_rust", version = "0.68.1")
-+bazel_dep(name = "rules_rust_bindgen", version = "0.68.1")
-
++bazel_dep(name = "rules_rust", version = "0.71.0")
++bazel_dep(name = "rules_rust_bindgen", version = "0.71.0")
+ 
+diff --git rust/bssl-crypto/BUILD rust/bssl-crypto/BUILD
 --- /dev/null
 +++ rust/bssl-crypto/BUILD
 @@ -0,0 +1,14 @@
@@ -23,7 +35,8 @@
 +    name = "bssl-crypto_test",
 +    crate = ":bssl-crypto",
 +)
-
+ 
+diff --git rust/bssl-sys/BUILD rust/bssl-sys/BUILD
 --- /dev/null
 +++ rust/bssl-sys/BUILD
 @@ -0,0 +1,51 @@

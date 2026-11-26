@@ -20,39 +20,39 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 # toolchains take precedence over rules_rust's default 2021 toolchain during
 # Bzlmod toolchain resolution.
 # go/keep-sorted start
-bazel_dep(name = "abseil-cpp", version = "20260526.0", repo_name = "com_google_absl")
-bazel_dep(name = "abseil-py", version = "2.1.0", repo_name = "absl_py")
+bazel_dep(name = "abseil-cpp", version = "20260817.0", repo_name = "com_google_absl")
+bazel_dep(name = "abseil-py", version = "2.4.0", repo_name = "absl_py")
 bazel_dep(name = "aspect_bazel_lib", version = "2.22.5")
-bazel_dep(name = "bazel_features", version = "1.50.0")
-bazel_dep(name = "bazel_skylib", version = "1.9.0")
-bazel_dep(name = "boringssl", version = "0.20260413.0")
+bazel_dep(name = "bazel_features", version = "1.56.0")
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
+bazel_dep(name = "boringssl", version = "0.20261105.0")
 bazel_dep(name = "confidential-federated-compute", repo_name = "confidential_federated_compute")
 bazel_dep(name = "confidential-federated-compute-program", repo_name = "confidential_federated_compute_program")
 bazel_dep(name = "federated-compute", repo_name = "federated_compute")
 bazel_dep(name = "federated_language", version = "0.5.4")
-bazel_dep(name = "googletest", version = "1.17.0.bcr.2")
-bazel_dep(name = "grpc", version = "1.81.0", repo_name = "com_github_grpc_grpc")
+bazel_dep(name = "googletest", version = "1.18.0.bcr.1")
+bazel_dep(name = "grpc", version = "1.81.2", repo_name = "com_github_grpc_grpc")
 bazel_dep(name = "highway", version = "1.4.0")
 bazel_dep(name = "oak")
 bazel_dep(name = "platforms", version = "1.1.0")
-bazel_dep(name = "protobuf", version = "33.1", repo_name = "com_google_protobuf")
+bazel_dep(name = "protobuf", version = "33.6", repo_name = "com_google_protobuf")
 bazel_dep(name = "pybind11_abseil", version = "202402.0")
 bazel_dep(name = "pybind11_bazel", version = "3.0.0")
-bazel_dep(name = "pybind11_protobuf", version = "0.0.0-20250210-f02a2b7")
+bazel_dep(name = "pybind11_protobuf", version = "0.0.0-20261001-ca1c3d3")
 bazel_dep(name = "re2", version = "2025-11-05.bcr.1", repo_name = "com_googlesource_code_re2")
-bazel_dep(name = "rules_cc", version = "0.2.20")
-bazel_dep(name = "rules_java", version = "9.4.2")
+bazel_dep(name = "rules_cc", version = "0.2.28")
+bazel_dep(name = "rules_java", version = "9.9.0")
 bazel_dep(name = "rules_license", version = "1.0.0")
 bazel_dep(name = "rules_ml_toolchain")
-bazel_dep(name = "rules_oci", version = "2.2.7")
-bazel_dep(name = "rules_pkg", version = "1.2.0")
+bazel_dep(name = "rules_oci", version = "2.3.5")
+bazel_dep(name = "rules_pkg", version = "1.3.0")
 bazel_dep(name = "rules_proto", version = "7.1.0")
 bazel_dep(name = "rules_python", version = "2.2.0")
-bazel_dep(name = "rules_rust", version = "0.70.0")
+bazel_dep(name = "rules_rust", version = "0.71.0")
 bazel_dep(name = "tensorflow", repo_name = "org_tensorflow")
-bazel_dep(name = "toolchains_llvm", version = "1.11.3")
+bazel_dep(name = "toolchains_llvm", version = "1.13.0")
 bazel_dep(name = "xla")
-bazel_dep(name = "zlib", version = "1.3.2")
+bazel_dep(name = "zlib", version = "1.4")
 # go/keep-sorted end
 
 ################################################################################
@@ -98,15 +98,15 @@ archive_override(
 
 archive_override(
     module_name = "oak",
-    integrity = "sha256-gMJtjEn/vbjOjrGs3COrqupoFAfb/Ssd/5w0VPJqQ3Y=",
+    integrity = "sha256-s3/5nb4prCrHvEX9EzkBUxr26CczDa3WmNiv656l178=",
     patches = [
         "@@confidential-federated-compute-program+//third_party/oak:oak_attestation_verification.patch",
         "@@confidential-federated-compute-program+//third_party/oak:session_binder.patch",
         "@@confidential-federated-compute-program+//third_party/oak:noise_message_limit.patch",
         "@@confidential-federated-compute-program+//third_party/oak:tr_c2sp.patch",
     ],
-    strip_prefix = "oak-43eceac07aa93de3845c628173b2fca102f6a233",
-    urls = ["https://github.com/project-oak/oak/archive/43eceac07aa93de3845c628173b2fca102f6a233.tar.gz"],
+    strip_prefix = "oak-deb0d036a6cfe9036b9ee17418ff89f47c14d68d",
+    urls = ["https://github.com/project-oak/oak/archive/deb0d036a6cfe9036b9ee17418ff89f47c14d68d.tar.gz"],
 )
 
 single_version_override(
@@ -130,27 +130,27 @@ single_version_override(
 single_version_override(
     module_name = "abseil-cpp",
     patch_strip = 1,
-    # Combines the patches from TensorFlow's and XLA's MODULE.bazel files; also
-    # forces 20260526.0 despite it dropping the deprecated `compatibility_level`
-    # attribute.
+    # Combines XLA's `btree.patch` with `build_dll.patch` and `endian.patch`
+    # rebased for `abseil-cpp` 20260817.0 (raw_hash_set.patch was upstreamed in
+    # 20260817.0); also forces 20260817.0 despite earlier versions setting the
+    # deprecated `compatibility_level` attribute.
     patches = [
         "@@xla+//third_party/absl:btree.patch",
-        "@@xla+//third_party/absl:endian.patch",
-        "@@xla+//third_party/absl:raw_hash_set.patch",
-        "@@tensorflow+//third_party/absl:build_dll.patch",
+        "@@confidential-federated-compute-program+//third_party/absl:build_dll.patch",
+        "@@confidential-federated-compute-program+//third_party/absl:endian.patch",
     ],
-    version = "20260526.0",
+    version = "20260817.0",
 )
 
 single_version_override(
     module_name = "grpc",
     patch_strip = 1,
-    # Mirrored from XLA's MODULE.bazel (1.81.0 supersedes 1.78.0 in
+    # Mirrored from XLA's MODULE.bazel (1.81.2 supersedes 1.78.0 in
     # TensorFlow's v2.22.0 MODULE.bazel).
     patches = [
         "@@xla+//third_party/grpc:grpc.patch",
     ],
-    version = "1.81.0",
+    version = "1.81.2",
 )
 
 single_version_override(
@@ -168,13 +168,13 @@ single_version_override(
     module_name = "protobuf",
     # Applies CFC's shared `option_interpreter.patch` alongside XLA's
     # `protobuf_arena.patch`, `fix_message_lite_incomplete_type.patch`, and
-    # hermetic `rules_python` headers for `//python:proto_api`, pinned to 33.1
-    # to match `protobuf==6.33.1` in `requirements.in` and the root CFC module.
+    # hermetic `rules_python` headers for `//python:proto_api`, pinned to 33.6
+    # to match `protobuf==6.33.6` in `requirements.in` and the root CFC module.
     patches = [
         "@@confidential-federated-compute+//third_party/protobuf:option_interpreter.patch",
         "@@confidential-federated-compute-program+//third_party/protobuf:protobuf.patch",
     ],
-    version = "33.1",
+    version = "33.6",
 )
 
 single_version_override(
@@ -356,7 +356,9 @@ python.toolchain(
     is_default = True,
     python_version = "3.12",
 )
-use_repo(python, python = "python_3_12")
+use_repo(python, "pythons_hub", python = "python_3_12")
+
+register_toolchains("@pythons_hub//:all")
 
 pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
 pip.parse(

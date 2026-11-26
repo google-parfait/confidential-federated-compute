@@ -19,27 +19,27 @@ module(name = "confidential-federated-compute")
 # toolchains take precedence over rules_rust's default 2021 toolchain during
 # Bzlmod toolchain resolution.
 # go/keep-sorted start
-bazel_dep(name = "abseil-cpp", version = "20260526.0", repo_name = "com_google_absl")
+bazel_dep(name = "abseil-cpp", version = "20260817.0", repo_name = "com_google_absl")
 bazel_dep(name = "aspect_bazel_lib", version = "2.22.5")
-bazel_dep(name = "bazel_skylib", version = "1.9.0")
-bazel_dep(name = "boringssl", version = "0.20260211.0")
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
+bazel_dep(name = "boringssl", version = "0.20261105.0")
 bazel_dep(name = "federated-compute", repo_name = "federated_compute")
-bazel_dep(name = "flatbuffers", version = "25.12.19")
-bazel_dep(name = "googleapis", version = "0.0.0-20260223-edfe7983", repo_name = "com_google_googleapis")
-bazel_dep(name = "googletest", version = "1.17.0.bcr.2")
-bazel_dep(name = "grpc", version = "1.80.0", repo_name = "com_github_grpc_grpc")
-bazel_dep(name = "grpc-java", version = "1.78.0", repo_name = "io_grpc_grpc_java")
+bazel_dep(name = "flatbuffers", version = "25.12.19.bcr.1")
+bazel_dep(name = "googleapis", version = "0.0.0-20261103-57aa4dbc", repo_name = "com_google_googleapis")
+bazel_dep(name = "googletest", version = "1.18.0.bcr.1")
+bazel_dep(name = "grpc", version = "1.81.2", repo_name = "com_github_grpc_grpc")
+bazel_dep(name = "grpc-java", version = "1.82.0", repo_name = "io_grpc_grpc_java")
 bazel_dep(name = "oak")
 bazel_dep(name = "platforms", version = "1.1.0")
-bazel_dep(name = "protobuf", version = "33.1", repo_name = "com_google_protobuf")
-bazel_dep(name = "pybind11_bazel", version = "2.13.6")
-bazel_dep(name = "rules_cc", version = "0.2.18")
-bazel_dep(name = "rules_java", version = "9.4.2")
+bazel_dep(name = "protobuf", version = "33.6", repo_name = "com_google_protobuf")
+bazel_dep(name = "pybind11_bazel", version = "3.0.0")
+bazel_dep(name = "rules_cc", version = "0.2.28")
+bazel_dep(name = "rules_java", version = "9.9.0")
 bazel_dep(name = "rules_license", version = "1.0.0")
-bazel_dep(name = "rules_oci", version = "2.2.7")
-bazel_dep(name = "rules_pkg", version = "1.2.0")
+bazel_dep(name = "rules_oci", version = "2.3.5")
+bazel_dep(name = "rules_pkg", version = "1.3.0")
 bazel_dep(name = "rules_python", version = "2.0.2")
-bazel_dep(name = "rules_rust", version = "0.70.0")
+bazel_dep(name = "rules_rust", version = "0.71.0")
 # go/keep-sorted end
 
 fcp_deps = use_extension("@federated_compute//fcp:extensions.bzl", "fcp_deps")
@@ -49,11 +49,11 @@ use_repo(fcp_deps, "bazel_toolchains", "libcppbor", "org_tensorflow_federated")
 # go/keep-sorted start
 bazel_dep(name = "confidential-federated-compute-sysroot", dev_dependency = True)
 bazel_dep(name = "gemma", dev_dependency = True)
-bazel_dep(name = "google_benchmark", version = "1.9.5", dev_dependency = True)
-bazel_dep(name = "googleapis-cc", version = "1.0.0", dev_dependency = True)
-bazel_dep(name = "rules_rust_prost", version = "0.69.0", dev_dependency = True)
-bazel_dep(name = "sqlite3", version = "3.46.1", dev_dependency = True)
-bazel_dep(name = "toolchains_llvm", version = "1.11.3", dev_dependency = True)
+bazel_dep(name = "google_benchmark", version = "1.10.0", dev_dependency = True)
+bazel_dep(name = "googleapis-cc", version = "1.1.5", dev_dependency = True)
+bazel_dep(name = "rules_rust_prost", version = "0.71.0", dev_dependency = True)
+bazel_dep(name = "sqlite3", version = "3.54.1", dev_dependency = True)
+bazel_dep(name = "toolchains_llvm", version = "1.13.0", dev_dependency = True)
 # go/keep-sorted end
 
 llama_cpp_deps = use_extension("//containers/common/local_inference:llama_cpp_deps.bzl", "llama_cpp_deps", dev_dependency = True)
@@ -63,10 +63,9 @@ use_repo(llama_cpp_deps, "llama_cpp")
 # go/keep-sorted start block=yes newline_separated=yes ignore_prefixes=archive_override,single_version_override
 single_version_override(
     module_name = "abseil-cpp",
-    # Force 20260526.0 despite it having a lower compatibility_level than
-    # earlier versions. 20260526.0 stopped setting compatibility_level because
-    # it's deprecated starting in bazel 8.6.
-    version = "20260526.0",
+    # Force 20260817.0 despite earlier versions setting compatibility_level
+    # before it was deprecated in Bazel 8.6.
+    version = "20260817.0",
 )
 
 archive_override(
@@ -103,14 +102,15 @@ archive_override(
 
 archive_override(
     module_name = "oak",
-    integrity = "sha256-gMJtjEn/vbjOjrGs3COrqupoFAfb/Ssd/5w0VPJqQ3Y=",
-    strip_prefix = "oak-43eceac07aa93de3845c628173b2fca102f6a233",
-    urls = ["https://github.com/project-oak/oak/archive/43eceac07aa93de3845c628173b2fca102f6a233.tar.gz"],
+    integrity = "sha256-s3/5nb4prCrHvEX9EzkBUxr26CczDa3WmNiv656l178=",
+    strip_prefix = "oak-deb0d036a6cfe9036b9ee17418ff89f47c14d68d",
+    urls = ["https://github.com/project-oak/oak/archive/deb0d036a6cfe9036b9ee17418ff89f47c14d68d.tar.gz"],
 )
 
 single_version_override(
     module_name = "protobuf",
     patches = ["//third_party/protobuf:option_interpreter.patch"],
+    version = "33.6",
 )
 
 single_version_override(

@@ -1,0 +1,29 @@
+# Why this patch is needed:
+#   OpenXLA and TensorFlow targets reference `@com_google_absl//absl/base:endian`,
+#   which is restricted to `//absl:__subpackages__` in upstream `abseil-cpp`
+#   20260817.0.
+#
+# What it does:
+#   Changes the `visibility` attribute of `//absl/base:endian` to
+#   `//visibility:public`.
+#
+# When it can be removed:
+#   Once upstream OpenXLA / TensorFlow stop depending on internal
+#   `//absl/base:endian` or upstream `abseil-cpp` makes it public.
+#
+# Copied from:
+#   Adapted from OpenXLA `third_party/absl/endian.patch` for `abseil-cpp`
+#   20260817.0.
+diff --git a/absl/base/BUILD.bazel b/absl/base/BUILD.bazel
+--- a/absl/base/BUILD.bazel
++++ b/absl/base/BUILD.bazel
+@@ -614,8 +614,6 @@ cc_library(
+     copts = ABSL_DEFAULT_COPTS,
+     linkopts = ABSL_DEFAULT_LINKOPTS,
+-    visibility = [
+-        "//absl:__subpackages__",
+-    ],
++    visibility = ["//visibility:public"],
+     deps = [
+         ":base",
+         ":config",

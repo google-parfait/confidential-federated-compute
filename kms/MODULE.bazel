@@ -19,18 +19,18 @@
 bazel_dep(name = "boringssl")
 bazel_dep(name = "confidential-federated-compute")
 bazel_dep(name = "federated-compute", repo_name = "federated_compute")
-bazel_dep(name = "googleapis", version = "0.0.0-20260223-edfe7983")
+bazel_dep(name = "googleapis", version = "0.0.0-20261103-57aa4dbc")
 bazel_dep(name = "oak")
 bazel_dep(name = "platforms", version = "1.1.0")
-bazel_dep(name = "protobuf", version = "33.1", repo_name = "com_google_protobuf")
-bazel_dep(name = "rules_cc", version = "0.2.18")
-bazel_dep(name = "rules_pkg", version = "1.2.0")
+bazel_dep(name = "protobuf", version = "33.6", repo_name = "com_google_protobuf")
+bazel_dep(name = "rules_cc", version = "0.2.28")
+bazel_dep(name = "rules_pkg", version = "1.3.0")
 bazel_dep(name = "rules_python", version = "2.0.2")
-bazel_dep(name = "rules_rust", version = "0.70.0")
-bazel_dep(name = "rules_rust_bindgen", version = "0.70.0")
+bazel_dep(name = "rules_rust", version = "0.71.0")
+bazel_dep(name = "rules_rust_bindgen", version = "0.71.0")
 bazel_dep(name = "rules_rust_prost")
-bazel_dep(name = "rules_rust_wasm_bindgen", version = "0.70.0", repo_name = None)
-bazel_dep(name = "toolchains_llvm", version = "1.11.3")
+bazel_dep(name = "rules_rust_wasm_bindgen", version = "0.71.0", repo_name = None)
+bazel_dep(name = "toolchains_llvm", version = "1.13.0")
 # go/keep-sorted end
 
 fcp_deps = use_extension("@federated_compute//fcp:extensions.bzl", "fcp_deps")
@@ -40,18 +40,15 @@ use_repo(fcp_deps, "bazel_toolchains")
 # go/keep-sorted start block=yes newline_separated=yes ignore_prefixes=archive_override,local_path_override,single_version_override
 single_version_override(
     module_name = "abseil-cpp",
-    # 20260526.0 requires bazel 8.6.0 or later so that compatibility_level is
-    # ignored. But we can't use bazel >= 8.5 because of
-    # https://github.com/bazelbuild/bazel/issues/28286.
-    version = "20260107.1",
+    version = "20260817.0",
 )
 
 archive_override(
     module_name = "boringssl",
-    integrity = "sha256-UuLZZ1nUg+OE45ZKJRN4HqBctrLWd/H49aQEmuowU10=",
+    integrity = "sha256-LfKyh/NAaj0vf1Hcy4LP+932z5gYEejtz//o+/AsOsQ=",
     patches = ["//third_party/boringssl:rust.patch"],
-    strip_prefix = "boringssl-0.20260211.0",
-    urls = ["https://github.com/google/boringssl/releases/download/0.20260211.0/boringssl-0.20260211.0.tar.gz"],
+    strip_prefix = "boringssl-0.20261105.0",
+    urls = ["https://github.com/google/boringssl/releases/download/0.20261105.0/boringssl-0.20261105.0.tar.gz"],
 )
 
 local_path_override(
@@ -69,7 +66,7 @@ archive_override(
 
 archive_override(
     module_name = "oak",
-    integrity = "sha256-gMJtjEn/vbjOjrGs3COrqupoFAfb/Ssd/5w0VPJqQ3Y=",
+    integrity = "sha256-s3/5nb4prCrHvEX9EzkBUxr26CczDa3WmNiv656l178=",
     patch_strip = 1,
     patches = [
         "//third_party/oak:module.patch",
@@ -80,21 +77,22 @@ archive_override(
         "//third_party/oak:session_binder.patch",
         "//third_party/oak:tr_c2sp.patch",
     ],
-    strip_prefix = "oak-43eceac07aa93de3845c628173b2fca102f6a233",
-    urls = ["https://github.com/project-oak/oak/archive/43eceac07aa93de3845c628173b2fca102f6a233.tar.gz"],
+    strip_prefix = "oak-deb0d036a6cfe9036b9ee17418ff89f47c14d68d",
+    urls = ["https://github.com/project-oak/oak/archive/deb0d036a6cfe9036b9ee17418ff89f47c14d68d.tar.gz"],
 )
 
 single_version_override(
     module_name = "protobuf",
     patches = ["@@confidential-federated-compute+//third_party/protobuf:option_interpreter.patch"],
+    version = "33.6",
 )
 
 archive_override(
     module_name = "rules_rust_prost",
-    integrity = "sha256-X/2f8fby8U8gV7fLqpGl5qzZpMve1ayB2tm+s2hZYB4=",
+    integrity = "sha256-g0at73TIXo7jtOlEoIjrCrtw4HceXkwTQvu5StCNWdI=",
     patches = ["//third_party/rules_rust:prost_deps.patch"],
     strip_prefix = "extensions/prost",
-    urls = ["https://github.com/bazelbuild/rules_rust/releases/download/0.70.0/rules_rust-0.70.0.tar.gz"],
+    urls = ["https://github.com/bazelbuild/rules_rust/releases/download/0.71.0/rules_rust-0.71.0.tar.gz"],
 )
 
 single_version_override(
@@ -126,6 +124,8 @@ http_archive(
 http_archive(
     name = "trusted_computations_platform",
     integrity = "sha256-V5aswib2nEWMbwwdxLGKbbcu8estVD6EP2nOpE6pmc4=",
+    patch_args = ["-p1"],
+    patches = ["//third_party/trusted_computations_platform:build_rs_env.patch"],
     strip_prefix = "trusted-computations-platform-68455f300e6191b5a0b9708f78a4663151e54e02",
     url = "https://github.com/google-parfait/trusted-computations-platform/archive/68455f300e6191b5a0b9708f78a4663151e54e02.tar.gz",
 )
