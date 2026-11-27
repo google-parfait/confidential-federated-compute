@@ -15,7 +15,7 @@
 """Custom repository rules for the GCP prototype."""
 
 def _gcs_file_impl(ctx):
-    """Downloads a file from a GCS bucket using gcloud or gsutil.
+    """Downloads a file from a GCS bucket using gcloud storage.
 
     The GCS URL can be overridden at build time by setting the GCS_MODEL_BUCKET
     environment variable via --repo_env. This replaces only the bucket portion
@@ -43,7 +43,7 @@ def _gcs_file_impl(ctx):
         print("GCS_MODEL_BUCKET override: downloading from {}".format(gcs_url))
 
     # Build an environment that propagates GCP credentials (for CI) and
-    # PATH (so ctx.execute can find the gcloud / gsutil binaries).
+    # PATH (so ctx.execute can find the gcloud binary).
     exec_env = {}
     cred_file = ctx.os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "")
     if cred_file:
@@ -52,24 +52,16 @@ def _gcs_file_impl(ctx):
     if path:
         exec_env["PATH"] = path
 
-    # Try gcloud first (preferred), then fall back to gsutil.
     gcloud_result = ctx.execute(
         ["gcloud", "storage", "cp", gcs_url, output],
         timeout = 1800,  # 30 min for large model files
         environment = exec_env,
     )
     if gcloud_result.return_code != 0:
-        gsutil_result = ctx.execute(
-            ["gsutil", "cp", gcs_url, output],
-            timeout = 1800,
-            environment = exec_env,
-        )
-        if gsutil_result.return_code != 0:
-            fail("Failed to download {} from GCS.\ngcloud error: {}\ngsutil error: {}".format(
-                gcs_url,
-                gcloud_result.stderr,
-                gsutil_result.stderr,
-            ))
+        fail("Failed to download {} from GCS.\ngcloud error: {}".format(
+            gcs_url,
+            gcloud_result.stderr,
+        ))
 
     ctx.file("BUILD", 'exports_files(["' + output + '"])')
 
