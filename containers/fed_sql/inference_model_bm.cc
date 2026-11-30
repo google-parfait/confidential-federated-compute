@@ -164,30 +164,7 @@ BENCHMARK_DEFINE_F(GemmaInferenceWithoutSystemInstructionsBenchmark,
   RunBenchmark(state);
 }
 
-// Benchmark with PARSER_AUTO system instructions (appended at the end).
-class GemmaInferenceParserAutoBenchmark
-    : public GemmaInferenceBenchmark<Prompt::PARSER_AUTO> {};
-
-BENCHMARK_DEFINE_F(GemmaInferenceParserAutoBenchmark,
-                   BM_GemmaInference)(benchmark::State& state) {
-  RunBenchmark(state);
-}
-
-// Benchmark with PARSER_AUTO_PREFIX_EXPERIMENTAL system instructions
-// (prepended at the beginning to enable prefix caching).
-class GemmaInferenceParserAutoPrefixBenchmark
-    : public GemmaInferenceBenchmark<Prompt::PARSER_AUTO_PREFIX_EXPERIMENTAL> {
-};
-
-BENCHMARK_DEFINE_F(GemmaInferenceParserAutoPrefixBenchmark,
-                   BM_GemmaInference)(benchmark::State& state) {
-  RunBenchmark(state);
-}
-
 BENCHMARK_REGISTER_F(GemmaInferenceWithoutSystemInstructionsBenchmark,
-                     BM_GemmaInference);
-BENCHMARK_REGISTER_F(GemmaInferenceParserAutoBenchmark, BM_GemmaInference);
-BENCHMARK_REGISTER_F(GemmaInferenceParserAutoPrefixBenchmark,
                      BM_GemmaInference);
 
 }  // namespace

@@ -33,6 +33,7 @@ namespace {
 
 using ::absl_testing::IsOk;
 using ::absl_testing::IsOkAndHolds;
+using ::absl_testing::StatusIs;
 
 using ::fcp::confidentialcompute::Prompt;
 using ::tensorflow_federated::aggregation::DataType;
@@ -101,11 +102,7 @@ TEST_F(InferenceModelInternalTest, PopulatePromptTemplateSuccess) {
 }
 
 TEST_F(InferenceModelInternalTest,
-       PopulatePromptTemplateWithSystemInstructions) {
-  Prompt prompt;
-  prompt.set_prompt_template("User: {user}");
-  prompt.set_parser(Prompt::PARSER_AUTO);
-
+       PopulatePromptTemplateRejectsUnsupportedParsers) {
   absl::StatusOr<Tensor> user_tensor = CreateStringTensor({"John"}, "user");
   ASSERT_THAT(user_tensor, IsOk());
   std::vector<Tensor> columns;
@@ -117,65 +114,18 @@ TEST_F(InferenceModelInternalTest,
 
   const std::string column_names[] = {"user"};
   const size_t indices[] = {0};
-  const std::string output_column_name = "output";
-  const size_t max_prompt_size = 1000;
   InferencePromptProcessor prompt_processor;
-
-  std::string expected_prompt = "User: John";
-  absl::StrAppend(
-      &expected_prompt, "\n***System Instruction***\n",
-      "You must respond with a valid JSON object. The key of the JSON object "
-      "must be '",
-      output_column_name,
-      "' and its value must be a JSON array. Do not include any other text or "
-      "explanation outside of the JSON object.\n",
-      "Example format:\n", "```json\n", "{\n", "  \"", output_column_name,
-      "\": [\"", output_column_name, "_val_0\", \"", output_column_name,
-      "_val_1\", \"", output_column_name, "_val_2\" ...]\n", "}\n", "```");
-
-  EXPECT_THAT(prompt_processor.PopulatePromptTemplate(
-                  prompt, *row, column_names, indices, output_column_name,
-                  max_prompt_size),
-              IsOkAndHolds(expected_prompt));
-}
-
-TEST_F(InferenceModelInternalTest,
-       PopulatePromptTemplateWithPrependSystemInstructions) {
-  Prompt prompt;
-  prompt.set_prompt_template("User: {user}");
-  prompt.set_parser(Prompt::PARSER_AUTO_PREFIX_EXPERIMENTAL);
-
-  absl::StatusOr<Tensor> user_tensor = CreateStringTensor({"John"}, "user");
-  ASSERT_THAT(user_tensor, IsOk());
-  std::vector<Tensor> columns;
-  columns.push_back(std::move(*user_tensor));
-  absl::StatusOr<Input> input = Input::CreateFromTensors(std::move(columns));
-  ASSERT_THAT(input, IsOk());
-  absl::StatusOr<RowView> row = input->GetRow(0);
-  ASSERT_THAT(row, IsOk());
-
-  const std::string column_names[] = {"user"};
-  const size_t indices[] = {0};
-  const std::string output_column_name = "output";
-  const size_t max_prompt_size = 1000;
-  InferencePromptProcessor prompt_processor;
-
-  std::string expected_prompt = absl::StrCat(
-      "***System Instruction***\n",
-      "You must respond with a valid JSON object. The key of the JSON object "
-      "must be '",
-      output_column_name,
-      "' and its value must be a JSON array. Do not include any other text or "
-      "explanation outside of the JSON object.\n",
-      "Example format:\n", "```json\n", "{\n", "  \"", output_column_name,
-      "\": [\"", output_column_name, "_val_0\", \"", output_column_name,
-      "_val_1\", \"", output_column_name, "_val_2\" ...]\n", "}\n", "```\n",
-      "User: John\nJSON output:");
-
-  EXPECT_THAT(prompt_processor.PopulatePromptTemplate(
-                  prompt, *row, column_names, indices, output_column_name,
-                  max_prompt_size),
-              IsOkAndHolds(expected_prompt));
+  for (Prompt::Parser parser :
+       {Prompt::PARSER_AUTO, Prompt::PARSER_AUTO_PREFIX_EXPERIMENTAL}) {
+    Prompt prompt;
+    prompt.set_prompt_template("User: {user}");
+    prompt.set_parser(parser);
+    EXPECT_THAT(prompt_processor.PopulatePromptTemplate(
+                    prompt, *row, column_names, indices, "output", 1000),
+                StatusIs(absl::StatusCode::kInvalidArgument,
+                         HasSubstr(absl::StrCat(Prompt::Parser_Name(parser),
+                                                " is no longer supported"))));
+  }
 }
 
 TEST_F(InferenceModelInternalTest, PopulatePromptTemplateTruncation) {
@@ -286,7 +236,7 @@ TEST_F(InferenceModelInternalTest,
   }
 }
 
-TEST_F(InferenceModelInternalTest, ProcessInferenceOutputNoAutoParser) {
+TEST_F(InferenceModelInternalTest, ProcessInferenceOutputParserNone) {
   InferenceOutputProcessor processor;
   Prompt prompt;
   std::string output_string = R"({"topic": ["foo", "bar"]})";
@@ -302,45 +252,29 @@ TEST_F(InferenceModelInternalTest, ProcessInferenceOutputNoAutoParser) {
   EXPECT_THAT(absl::MakeSpan(data_ptr, *result), ElementsAre(expected_output));
 }
 
-TEST_F(InferenceModelInternalTest, ProcessInferenceOutputSuccess) {
-  InferenceOutputProcessor processor;
-  Prompt prompt;
-  prompt.set_parser(Prompt::PARSER_AUTO);
-  std::string output_string = R"({"topic": ["foo", "bar"]})";
-  std::string output_column_name = "topic";
-  auto output_string_data = std::make_unique<MutableStringData>(0);
-  auto result = processor.ProcessInferenceOutput(
-      prompt, std::move(output_string), output_column_name,
-      output_string_data.get());
-  ASSERT_THAT(result, IsOkAndHolds(2));
-  const auto* data_ptr =
-      static_cast<const absl::string_view*>(output_string_data->data());
-  EXPECT_THAT(absl::MakeSpan(data_ptr, *result), ElementsAre("foo", "bar"));
-}
-
 TEST_F(InferenceModelInternalTest,
-       ProcessInferenceOutputPrefixExperimentalSuccess) {
+       ProcessInferenceOutputRejectsUnsupportedParsers) {
   InferenceOutputProcessor processor;
-  Prompt prompt;
-  prompt.set_parser(Prompt::PARSER_AUTO_PREFIX_EXPERIMENTAL);
-  std::string output_string = R"({"topic": ["foo", "bar"]})";
-  std::string output_column_name = "topic";
-  auto output_string_data = std::make_unique<MutableStringData>(0);
-  auto result = processor.ProcessInferenceOutput(
-      prompt, std::move(output_string), output_column_name,
-      output_string_data.get());
-  ASSERT_THAT(result, IsOkAndHolds(2));
-  const auto* data_ptr =
-      static_cast<const absl::string_view*>(output_string_data->data());
-  EXPECT_THAT(absl::MakeSpan(data_ptr, *result), ElementsAre("foo", "bar"));
+  for (Prompt::Parser parser :
+       {Prompt::PARSER_AUTO, Prompt::PARSER_AUTO_PREFIX_EXPERIMENTAL}) {
+    Prompt prompt;
+    prompt.set_parser(parser);
+    auto output_string_data = std::make_unique<MutableStringData>(0);
+    EXPECT_THAT(
+        processor.ProcessInferenceOutput(prompt, R"({"topic": ["foo", "bar"]})",
+                                         "topic", output_string_data.get()),
+        StatusIs(absl::StatusCode::kInvalidArgument,
+                 HasSubstr(absl::StrCat(Prompt::Parser_Name(parser),
+                                        " is no longer supported"))));
+  }
 }
 
-TEST_F(InferenceModelInternalTest, ProcessInferenceOutputWithMarkdown) {
+TEST_F(InferenceModelInternalTest, ProcessInferenceOutputWithRegex) {
   InferenceOutputProcessor processor;
   Prompt prompt;
-  prompt.set_parser(Prompt::PARSER_AUTO);
-  std::string output_string =
-      "Here is the result:\n```json\n{\"topic\": [\"foo\"]}\n```";
+  prompt.set_parser(Prompt::PARSER_NONE);
+  prompt.set_regex("Result: <([^>]+)>");
+  std::string output_string = "Result: <foo>";
   std::string output_column_name = "topic";
   auto output_string_data = std::make_unique<MutableStringData>(0);
   auto result = processor.ProcessInferenceOutput(
@@ -350,118 +284,6 @@ TEST_F(InferenceModelInternalTest, ProcessInferenceOutputWithMarkdown) {
   const auto* data_ptr =
       static_cast<const absl::string_view*>(output_string_data->data());
   EXPECT_THAT(absl::MakeSpan(data_ptr, *result), ElementsAre("foo"));
-}
-
-TEST_F(InferenceModelInternalTest, ProcessInferenceOutputInvalidJson) {
-  InferenceOutputProcessor processor;
-  Prompt prompt;
-  prompt.set_parser(Prompt::PARSER_AUTO);
-  std::string output_string = R"({"topic": ["foo", "bar"]invalid})";
-  std::string output_column_name = "topic";
-  auto output_string_data = std::make_unique<MutableStringData>(0);
-  auto result = processor.ProcessInferenceOutput(
-      prompt, std::move(output_string), output_column_name,
-      output_string_data.get());
-  ASSERT_FALSE(result.ok());
-  EXPECT_THAT(result.status().message(),
-              HasSubstr("Failed to parse model output as JSON"));
-}
-
-TEST_F(InferenceModelInternalTest, ProcessInferenceOutputNotAnObject) {
-  InferenceOutputProcessor processor;
-  Prompt prompt;
-  prompt.set_parser(Prompt::PARSER_AUTO);
-  std::string output_string = R"(["foo", "bar"])";
-  std::string output_column_name = "topic";
-  auto output_string_data = std::make_unique<MutableStringData>(0);
-  auto result = processor.ProcessInferenceOutput(
-      prompt, std::move(output_string), output_column_name,
-      output_string_data.get());
-  ASSERT_FALSE(result.ok());
-  EXPECT_THAT(result.status().message(),
-              HasSubstr("Failed to parse model output as JSON"));
-}
-
-TEST_F(InferenceModelInternalTest, ProcessInferenceOutputMissingKey) {
-  InferenceOutputProcessor processor;
-  Prompt prompt;
-  prompt.set_parser(Prompt::PARSER_AUTO);
-  std::string output_string = R"({"wrong_key": ["foo", "bar"]})";
-  std::string output_column_name = "topic";
-  auto output_string_data = std::make_unique<MutableStringData>(0);
-  auto result = processor.ProcessInferenceOutput(
-      prompt, std::move(output_string), output_column_name,
-      output_string_data.get());
-  ASSERT_FALSE(result.ok());
-  EXPECT_THAT(result.status().message(),
-              HasSubstr("Could not find key 'topic' in JSON output."));
-}
-
-TEST_F(InferenceModelInternalTest, ProcessInferenceOutputValueNotArray) {
-  InferenceOutputProcessor processor;
-  Prompt prompt;
-  prompt.set_parser(Prompt::PARSER_AUTO);
-  std::string output_string = R"({"topic": "foo"})";
-  std::string output_column_name = "topic";
-  auto output_string_data = std::make_unique<MutableStringData>(0);
-  auto result = processor.ProcessInferenceOutput(
-      prompt, std::move(output_string), output_column_name,
-      output_string_data.get());
-  ASSERT_FALSE(result.ok());
-  EXPECT_THAT(result.status().message(),
-              HasSubstr("Value for key 'topic' is not a JSON array."));
-}
-
-TEST_F(InferenceModelInternalTest, ProcessInferenceOutputArrayWithMixedTypes) {
-  InferenceOutputProcessor processor;
-  Prompt prompt;
-  prompt.set_parser(Prompt::PARSER_AUTO);
-  std::string output_string =
-      R"({"topic": ["foo", 123, 45.6, true, false, -7]})";
-  std::string output_column_name = "topic";
-  auto output_string_data = std::make_unique<MutableStringData>(0);
-  auto result = processor.ProcessInferenceOutput(
-      prompt, std::move(output_string), output_column_name,
-      output_string_data.get());
-  ASSERT_THAT(result, IsOkAndHolds(6));
-  const auto* data_ptr =
-      static_cast<const absl::string_view*>(output_string_data->data());
-  EXPECT_THAT(absl::MakeSpan(data_ptr, *result),
-              ElementsAre("foo", "123", "45.6", "true", "false", "-7"));
-}
-
-TEST_F(InferenceModelInternalTest,
-       ProcessInferenceOutputArrayWithUnsupportedType) {
-  InferenceOutputProcessor processor;
-  Prompt prompt;
-  prompt.set_parser(Prompt::PARSER_AUTO);
-  std::string output_string = R"({"topic": ["foo", null]})";
-  std::string output_column_name = "topic";
-  auto output_string_data = std::make_unique<MutableStringData>(0);
-  auto result = processor.ProcessInferenceOutput(
-      prompt, std::move(output_string), output_column_name,
-      output_string_data.get());
-  ASSERT_FALSE(result.ok());
-  EXPECT_THAT(result.status().message(),
-              HasSubstr("JSON array contains an unsupported element of type"));
-}
-
-TEST_F(InferenceModelInternalTest, ProcessInferenceOutputWithRegex) {
-  InferenceOutputProcessor processor;
-  Prompt prompt;
-  prompt.set_parser(Prompt::PARSER_AUTO);
-  prompt.set_regex("Result: <([^>]+)>");
-  std::string output_string =
-      R"({"topic": ["Result: <foo>", "Result: <bar>"]})";
-  std::string output_column_name = "topic";
-  auto output_string_data = std::make_unique<MutableStringData>(0);
-  auto result = processor.ProcessInferenceOutput(
-      prompt, std::move(output_string), output_column_name,
-      output_string_data.get());
-  ASSERT_THAT(result, IsOkAndHolds(2));
-  const auto* data_ptr =
-      static_cast<const absl::string_view*>(output_string_data->data());
-  EXPECT_THAT(absl::MakeSpan(data_ptr, *result), ElementsAre("foo", "bar"));
 }
 
 TEST_F(InferenceModelInternalTest,

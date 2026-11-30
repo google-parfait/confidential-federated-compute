@@ -23,9 +23,11 @@
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
 #include "containers/common/io/tabular/input.h"
 #include "containers/common/local_inference/inference_model.h"
 #include "containers/common/local_inference/testing/mocks.h"
+#include "fcp/protos/confidentialcompute/private_inference.pb.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "tensorflow_federated/cc/core/impl/aggregation/core/mutable_string_data.h"
@@ -46,6 +48,7 @@ using ::confidential_federated_compute::local_inference::
     SessionInferenceConfiguration;
 using ::confidential_federated_compute::local_inference::testing::
     MockInferenceModel;
+using ::fcp::confidentialcompute::Prompt;
 using ::tensorflow_federated::aggregation::Tensor;
 using ::testing::_;
 using ::testing::ElementsAre;
@@ -78,50 +81,46 @@ class InferenceRunnerTest : public ::testing::Test {
   }
 };
 
-TEST_F(InferenceRunnerTest, RunGemmaCppInferenceParserAuto) {
-  SessionInferenceConfiguration inference_configuration;
-  inference_configuration.initialize_configuration = PARSE_TEXT_PROTO(R"pb(
-    inference_config {
-      inference_task: {
-        column_config {
-          input_column_names: [ "transcript" ]
-          output_column_name: "topic"
+TEST_F(InferenceRunnerTest, RunInferenceUnsupportedParserFails) {
+  for (Prompt::Parser parser :
+       {Prompt::PARSER_AUTO, Prompt::PARSER_AUTO_PREFIX_EXPERIMENTAL}) {
+    SessionInferenceConfiguration inference_configuration;
+    inference_configuration.initialize_configuration = PARSE_TEXT_PROTO(R"pb(
+      inference_config {
+        inference_task: {
+          column_config {
+            input_column_names: [ "transcript" ]
+            output_column_name: "topic"
+          }
+          prompt { prompt_template: "Hello, {{transcript}}" }
         }
-        prompt { prompt_template: "Hello, {{transcript}}" parser: PARSER_AUTO }
+        gemma_config { tokenizer_file: "/tmp/tokenizer.json" }
       }
-      gemma_config { tokenizer_file: "/tmp/tokenizer.json" }
-    }
-    gemma_init_config {
-      tokenizer_configuration_id: "tokenizer_configuration_id"
-    }
-  )pb");
-  inference_configuration.gemma_configuration.emplace();
-  inference_configuration.gemma_configuration->tokenizer_path =
-      "/tmp/tokenizer";
-  inference_configuration.gemma_configuration->model_weight_path =
-      "/tmp/model_weight";
+      gemma_init_config {
+        tokenizer_configuration_id: "tokenizer_configuration_id"
+      }
+    )pb");
+    inference_configuration.initialize_configuration.mutable_inference_config()
+        ->mutable_inference_task(0)
+        ->mutable_prompt()
+        ->set_parser(parser);
+    inference_configuration.gemma_configuration.emplace();
 
-  // With PARSER_AUTO the runner parses the raw model output as JSON, so the
-  // engine returns JSON rather than the final column values.
-  auto model = std::make_unique<MockInferenceModel>(inference_configuration);
-  ExpectGenerateBatch(*model, {R"({"topic": ["1"]})", R"({"topic": ["2"]})",
-                               R"({"topic": ["3"]})"});
-  InferenceRunner runner(std::move(model));
+    // The prompt can't be built, so the model is never invoked.
+    auto model = std::make_unique<MockInferenceModel>(inference_configuration);
+    EXPECT_CALL(*model, GenerateBatch(_)).Times(0);
+    InferenceRunner runner(std::move(model));
 
-  std::vector<Tensor> columns;
-  columns.push_back(Tensor({"one", "two", "three"}, "transcript"));
-
-  absl::StatusOr<Input> input = Input::CreateFromTensors(std::move(columns));
-  ASSERT_THAT(input, IsOk());
-  ASSERT_THAT(runner.RunInference(*input), IsOk());
-  absl::StatusOr<std::vector<Tensor>> output_tensors =
-      std::move(*input).MoveToTensors();
-  ASSERT_THAT(output_tensors, IsOk());
-  ASSERT_EQ(output_tensors->size(), 2);
-  ASSERT_EQ(output_tensors->at(1).name(), "topic");
-  ASSERT_EQ(output_tensors->at(1).shape().dim_sizes()[0], 3);
-  EXPECT_THAT(output_tensors->at(1).AsSpan<absl::string_view>(),
-              UnorderedElementsAre("1", "2", "3"));
+    std::vector<Tensor> columns;
+    columns.push_back(Tensor({"one"}, "transcript"));
+    absl::StatusOr<Input> input = Input::CreateFromTensors(std::move(columns));
+    ASSERT_THAT(input, IsOk());
+    absl::Status status = runner.RunInference(*input);
+    EXPECT_THAT(status.code(), Eq(absl::StatusCode::kInvalidArgument));
+    EXPECT_THAT(status.message(),
+                HasSubstr(absl::StrCat(Prompt::Parser_Name(parser),
+                                       " is no longer supported")));
+  }
 }
 
 TEST_F(InferenceRunnerTest, RunGemmaCppInferenceReturnsError) {
@@ -133,7 +132,7 @@ TEST_F(InferenceRunnerTest, RunGemmaCppInferenceReturnsError) {
           input_column_names: [ "transcript" ]
           output_column_name: "topic"
         }
-        prompt { prompt_template: "Hello, {{transcript}}" parser: PARSER_AUTO }
+        prompt { prompt_template: "Hello, {{transcript}}" }
       }
       gemma_config { tokenizer_file: "/tmp/tokenizer.json" }
     }
@@ -634,7 +633,7 @@ TEST_F(InferenceRunnerTest, RunInferenceWithDuplication) {
         }
         prompt {
           prompt_template: "Topic for {{transcript}}"
-          parser: PARSER_AUTO
+          parser: PARSER_DELIMITER
         }
       }
     }
@@ -645,8 +644,7 @@ TEST_F(InferenceRunnerTest, RunInferenceWithDuplication) {
   // Row 0 yields one value, row 1 yields two, so the input rows are duplicated
   // to match.
   auto model = std::make_unique<MockInferenceModel>(inference_configuration);
-  ExpectGenerateBatch(*model,
-                      {R"({"topic": ["t1"]})", R"({"topic": ["t2", "t3"]})"});
+  ExpectGenerateBatch(*model, {"t1", "t2,t3"});
   InferenceRunner runner(std::move(model));
 
   std::vector<Tensor> columns;
@@ -679,7 +677,7 @@ TEST_F(InferenceRunnerTest, RunInferenceWithDuplicationAndMultiplePrompts) {
         }
         prompt {
           prompt_template: "Topic for {{transcript}}"
-          parser: PARSER_AUTO
+          parser: PARSER_DELIMITER
         }
       }
       inference_task: {
@@ -689,7 +687,7 @@ TEST_F(InferenceRunnerTest, RunInferenceWithDuplicationAndMultiplePrompts) {
         }
         prompt {
           prompt_template: "Other for {{other_input}}"
-          parser: PARSER_AUTO
+          parser: PARSER_DELIMITER
         }
       }
     }
@@ -705,14 +703,11 @@ TEST_F(InferenceRunnerTest, RunInferenceWithDuplicationAndMultiplePrompts) {
   EXPECT_CALL(*model, GenerateBatch(_))
       .WillOnce(Invoke([](absl::Span<const std::string> prompts) {
         EXPECT_EQ(prompts.size(), 2);
-        return std::vector<absl::StatusOr<std::string>>{
-            R"({"topic": ["t1"]})", R"({"topic": ["t2", "t3"]})"};
+        return std::vector<absl::StatusOr<std::string>>{"t1", "t2,t3"};
       }))
       .WillOnce(Invoke([](absl::Span<const std::string> prompts) {
         EXPECT_EQ(prompts.size(), 3);
-        return std::vector<absl::StatusOr<std::string>>{
-            R"({"other_output": ["o1"]})", R"({"other_output": ["o2", "o3"]})",
-            R"({"other_output": ["o4"]})"};
+        return std::vector<absl::StatusOr<std::string>>{"o1", "o2,o3", "o4"};
       }));
   InferenceRunner runner(std::move(model));
 
@@ -753,7 +748,7 @@ TEST_F(InferenceRunnerTest, RunInferenceMultipleRowsPreservesMetadata) {
         }
         prompt {
           prompt_template: "Topic for {{transcript}}"
-          parser: PARSER_AUTO
+          parser: PARSER_DELIMITER
         }
       }
     }
@@ -762,8 +757,7 @@ TEST_F(InferenceRunnerTest, RunInferenceMultipleRowsPreservesMetadata) {
   inference_configuration.gemma_configuration.emplace();
 
   auto model = std::make_unique<MockInferenceModel>(inference_configuration);
-  ExpectGenerateBatch(*model,
-                      {R"({"topic": ["t1"]})", R"({"topic": ["t2", "t3"]})"});
+  ExpectGenerateBatch(*model, {"t1", "t2,t3"});
   InferenceRunner runner(std::move(model));
 
   std::vector<Tensor> columns;

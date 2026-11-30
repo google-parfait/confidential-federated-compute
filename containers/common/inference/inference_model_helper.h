@@ -33,9 +33,11 @@ class InferenceOutputProcessor {
  public:
   InferenceOutputProcessor();
 
-  // Applies JSON parsing (if PARSER_AUTO or PARSER_AUTO_PREFIX_EXPERIMENTAL)
-  // and regex matching to the inference output and writes the results directly
-  // to `output_string_data`. Returns the number of values added.
+  // Applies the prompt's output parser (PARSER_NONE or PARSER_DELIMITER) and
+  // regex matching to the inference output and writes the results directly
+  // to `output_string_data`. Returns the number of values added. Returns an
+  // InvalidArgument error for the no longer supported PARSER_AUTO and
+  // PARSER_AUTO_PREFIX_EXPERIMENTAL parsers.
   absl::StatusOr<size_t> ProcessInferenceOutput(
       const fcp::confidentialcompute::Prompt& prompt,
       std::string&& inference_output, const std::string& output_column_name,
@@ -51,23 +53,14 @@ class InferencePromptProcessor {
  public:
   InferencePromptProcessor();
   // Build the combined prompt for a single row of data by populating the
-  // template and replacing the placeholders with the column values.
+  // template and replacing the placeholders with the column values. Returns an
+  // InvalidArgument error if the prompt uses the no longer supported
+  // PARSER_AUTO or PARSER_AUTO_PREFIX_EXPERIMENTAL parser.
   absl::StatusOr<std::string> PopulatePromptTemplate(
       const fcp::confidentialcompute::Prompt& prompt, const RowView& row,
       absl::Span<const std::string> column_names,
       absl::Span<const size_t> input_column_indices,
       const std::string& output_column_name, size_t max_prompt_size);
-
- private:
-  // Appends system instructions after the prompt (PARSER_AUTO).
-  void AppendSystemInstructions(std::string& prompt,
-                                const std::string& output_column_name);
-
-  // Prepends system instructions before the prompt and appends a short
-  // recency-focus suffix (PARSER_AUTO_PREFIX_EXPERIMENTAL). This enables
-  // prefix caching by placing the static instructions at the beginning.
-  void PrependSystemInstructions(std::string& prompt,
-                                 const std::string& output_column_name);
 };
 
 // Duplicates rows in a vector/column of tensors according to
