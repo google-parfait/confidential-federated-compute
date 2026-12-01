@@ -628,15 +628,15 @@ TEST_F(EvaluateQueryTest, InvalidQueryParseError) {
 }
 
 TEST_F(EvaluateQueryTest, InvalidQueryMissingFunction) {
-  // `IF()` function is available in GoogleSQL but not SQLite.
   const std::string query = R"sql(
-    SELECT IF(TRUE, 1, 0) AS one
+    SELECT MISSING_FUNC(TRUE, 1, 0) AS one
   )sql";
   TableSchema empty_schema;
 
   auto result = sqlite_->EvaluateQuery(query, empty_schema.column());
   ASSERT_TRUE(absl::IsInvalidArgument(result.status()));
-  ASSERT_THAT(result.status().message(), HasSubstr("no such function: IF"));
+  ASSERT_THAT(result.status().message(),
+              HasSubstr("no such function: MISSING_FUNC"));
 }
 
 TEST_F(EvaluateQueryTest, InvalidQueryInvalidTable) {

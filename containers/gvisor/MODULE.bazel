@@ -45,18 +45,18 @@ bazel_dep(name = "toolchains_llvm", version = "1.11.3")
 bazel_dep(name = "oak")
 archive_override(
     module_name = "oak",
-    integrity = "sha256-ogCp+E6eqHhP0WjEUuv9Dg06IMJB0M/fNnTP2xV9ROg=",
-    strip_prefix = "oak-f07cdb50315cbb3dff7dd4b0e6b9505f425bf42e",
-    urls = ["https://github.com/project-oak/oak/archive/f07cdb50315cbb3dff7dd4b0e6b9505f425bf42e.tar.gz"],
+    integrity = "sha256-gMJtjEn/vbjOjrGs3COrqupoFAfb/Ssd/5w0VPJqQ3Y=",
+    strip_prefix = "oak-43eceac07aa93de3845c628173b2fca102f6a233",
+    urls = ["https://github.com/project-oak/oak/archive/43eceac07aa93de3845c628173b2fca102f6a233.tar.gz"],
 )
 
 bazel_dep(name = "federated-compute", repo_name = "federated_compute")
 archive_override(
     module_name = "federated-compute",
-    integrity = "sha256-uhDQPOarn1g7/4AIv4nmQ9r6OiLYfiT8MMaSuQg+5vI=",
+    integrity = "sha256-o+nkFpl0iduYxP8DtJ9/f6+dyDzyB8u9rhq+8JzqY60=",
     patches = ["@@confidential-federated-compute+//third_party/federated_compute:libcppbor.patch"],
-    strip_prefix = "federated-compute-e3bde2aa76ff968480200eed2425c7e0fc64c640",
-    urls = ["https://github.com/google-parfait/federated-compute/archive/e3bde2aa76ff968480200eed2425c7e0fc64c640.tar.gz"],
+    strip_prefix = "federated-compute-c69977552001445070207b3e5dc7846fcf680053",
+    urls = ["https://github.com/google-parfait/federated-compute/archive/c69977552001445070207b3e5dc7846fcf680053.tar.gz"],
 )
 
 fcp_deps = use_extension("@federated_compute//fcp:extensions.bzl", "fcp_deps")
