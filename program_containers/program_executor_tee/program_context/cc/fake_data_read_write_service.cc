@@ -24,6 +24,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/cord.h"
 #include "absl/strings/string_view.h"
+#include "absl/synchronization/mutex.h"
 #include "containers/crypto_test_utils.h"
 #include "fcp/confidentialcompute/cose.h"
 #include "fcp/protos/confidentialcompute/blob_header.pb.h"
@@ -107,13 +108,19 @@ grpc::Status FakeDataReadWriteService::Read(
   // Look up by uri or blob_id, whichever is set.
   std::string lookup_key =
       request->uri().empty() ? request->blob_id() : request->uri();
-  if (id_to_read_response_.find(lookup_key) == id_to_read_response_.end()) {
-    return grpc::Status(grpc::StatusCode::NOT_FOUND,
-                        "Requested key " + lookup_key + " not found.");
+  ReadResponse response;
+  {
+    absl::MutexLock lock(mutex_);
+    auto it = id_to_read_response_.find(lookup_key);
+    if (it == id_to_read_response_.end()) {
+      return grpc::Status(grpc::StatusCode::NOT_FOUND,
+                          "Requested key " + lookup_key + " not found.");
+    }
+    // Store the lookup key from the request.
+    read_request_ids_.push_back(lookup_key);
+    response = it->second;
   }
-  // Store the lookup key from the request.
-  read_request_ids_.push_back(lookup_key);
-  response_writer->Write(id_to_read_response_[lookup_key]);
+  response_writer->Write(response);
   return grpc::Status::OK;
 }
 
@@ -148,7 +155,10 @@ grpc::Status FakeDataReadWriteService::Write(
         requests[0].first_request_metadata();
     read_response.set_finish_read(true);
 
-    id_to_read_response_[requests[0].key()] = read_response;
+    {
+      absl::MutexLock lock(mutex_);
+      id_to_read_response_[requests[0].key()] = std::move(read_response);
+    }
 
     return grpc::Status::OK;
   }
@@ -174,8 +184,6 @@ grpc::Status FakeDataReadWriteService::Write(
                         "Decryption failed: " +
                             std::string(plaintext_message.status().message()));
   }
-  released_data_[requests[0].key()] = *plaintext_message;
-
   absl::StatusOr<ReleaseToken> token =
       ReleaseToken::Decode(requests[0].release_token());
   if (!token.ok()) {
@@ -183,13 +191,18 @@ grpc::Status FakeDataReadWriteService::Write(
                         "Decoding release token failed: " +
                             std::string(token.status().message()));
   }
-  released_state_changes_[requests[0].key()] = {token->src_state,
-                                                token->dst_state};
+  {
+    absl::MutexLock lock(mutex_);
+    released_data_[requests[0].key()] = *plaintext_message;
+    released_state_changes_[requests[0].key()] = {token->src_state,
+                                                  token->dst_state};
+  }
   return grpc::Status::OK;
 }
 
 absl::Status FakeDataReadWriteService::StoreEncryptedMessageForKms(
     absl::string_view blob_id, absl::string_view message) {
+  absl::MutexLock lock(mutex_);
   if (id_to_read_response_.find(std::string(blob_id)) !=
       id_to_read_response_.end()) {
     return absl::InvalidArgumentError("Message already stored for blob id.");
@@ -233,6 +246,7 @@ absl::Status FakeDataReadWriteService::StoreEncryptedMessageForKms(
 
 absl::Status FakeDataReadWriteService::StorePlaintextMessage(
     absl::string_view blob_id, absl::string_view message) {
+  absl::MutexLock lock(mutex_);
   if (id_to_read_response_.find(std::string(blob_id)) !=
       id_to_read_response_.end()) {
     return absl::InvalidArgumentError("Message already stored for blob id.");
@@ -253,6 +267,7 @@ absl::Status FakeDataReadWriteService::StorePlaintextMessage(
 }
 
 absl::Status FakeDataReadWriteService::RemoveMessage(absl::string_view id) {
+  absl::MutexLock lock(mutex_);
   auto it = id_to_read_response_.find(std::string(id));
   if (it == id_to_read_response_.end()) {
     return absl::NotFoundError("No message stored for id.");
@@ -263,6 +278,7 @@ absl::Status FakeDataReadWriteService::RemoveMessage(absl::string_view id) {
 
 absl::Status FakeDataReadWriteService::AliasMessage(
     absl::string_view existing_id, absl::string_view alias_id) {
+  absl::MutexLock lock(mutex_);
   auto it = id_to_read_response_.find(std::string(existing_id));
   if (it == id_to_read_response_.end()) {
     return absl::NotFoundError("No message stored for id.");

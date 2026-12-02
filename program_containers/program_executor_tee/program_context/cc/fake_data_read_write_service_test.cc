@@ -16,6 +16,7 @@
 
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "absl/log/check.h"
@@ -23,6 +24,8 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/cord.h"
+#include "absl/strings/str_cat.h"
+#include "absl/synchronization/notification.h"
 #include "containers/crypto.h"
 #include "containers/crypto_test_utils.h"
 #include "fcp/base/digest.h"
@@ -64,6 +67,7 @@ using ::grpc::ServerBuilder;
 using ::testing::HasSubstr;
 using ::testing::NiceMock;
 using ::testing::Test;
+using ::testing::UnorderedElementsAreArray;
 
 class FakeDataReadWriteServiceTest : public ::testing::Test {
  public:
@@ -439,6 +443,44 @@ TEST_F(FakeDataReadWriteServiceTest, AliasMessageFailureForExistingAlias) {
       fake_data_read_write_service_->AliasMessage("blob_id_1", "blob_id_2");
   EXPECT_EQ(result,
             absl::InvalidArgumentError("Message already stored for alias id."));
+}
+
+TEST_F(FakeDataReadWriteServiceTest, ConcurrentReadRequestsSucceed) {
+  constexpr int kNumRequests = 32;
+  std::vector<std::string> expected_ids;
+  expected_ids.reserve(kNumRequests);
+  for (int i = 0; i < kNumRequests; ++i) {
+    std::string blob_id = absl::StrCat("blob_id_", i);
+    expected_ids.push_back(blob_id);
+    CHECK_OK(fake_data_read_write_service_->StorePlaintextMessage(
+        blob_id, absl::StrCat("message_", i)));
+  }
+
+  absl::Notification start;
+  std::vector<std::thread> threads;
+  threads.reserve(kNumRequests);
+  for (int i = 0; i < kNumRequests; ++i) {
+    threads.emplace_back([this, &start, i, &blob_id = expected_ids[i]]() {
+      start.WaitForNotification();
+      ReadRequest read_request;
+      read_request.set_blob_id(blob_id);
+      ClientContext client_context;
+      std::unique_ptr<ClientReader<ReadResponse>> reader(
+          stub_->Read(&client_context, read_request));
+      ReadResponse read_response;
+      ASSERT_TRUE(reader->Read(&read_response));
+      EXPECT_EQ(read_response.data(), absl::StrCat("message_", i));
+      EXPECT_TRUE(reader->Finish().ok());
+    });
+  }
+
+  start.Notify();
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+
+  EXPECT_THAT(fake_data_read_write_service_->GetReadRequestIds(),
+              UnorderedElementsAreArray(expected_ids));
 }
 
 }  // namespace

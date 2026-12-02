@@ -19,8 +19,10 @@
 #include <string>
 #include <vector>
 
+#include "absl/base/thread_annotations.h"
 #include "absl/status/status.h"
 #include "absl/strings/string_view.h"
+#include "absl/synchronization/mutex.h"
 #include "containers/crypto_test_utils.h"
 #include "fcp/confidentialcompute/crypto.h"
 #include "fcp/protos/confidentialcompute/data_read_write.grpc.pb.h"
@@ -45,34 +47,38 @@ class FakeDataReadWriteService
       ::grpc::ServerContext*,
       const ::fcp::confidentialcompute::outgoing::ReadRequest* request,
       grpc::ServerWriter<::fcp::confidentialcompute::outgoing::ReadResponse>*
-          response_writer) override;
+          response_writer) override ABSL_LOCKS_EXCLUDED(mutex_);
 
   grpc::Status Write(
       ::grpc::ServerContext*,
       ::grpc::ServerReader<fcp::confidentialcompute::outgoing::WriteRequest>*
           request_reader,
-      fcp::confidentialcompute::outgoing::WriteResponse*) override;
+      fcp::confidentialcompute::outgoing::WriteResponse*) override
+      ABSL_LOCKS_EXCLUDED(mutex_);
 
   // Encrypts the provided message and stores it within a ReadResponse in an
   // internal map such that the ReadResponse will be returned in response to a
   // later ReadRequest for the given blob_id.
   absl::Status StoreEncryptedMessageForKms(absl::string_view blob_id,
-                                           absl::string_view message);
+                                           absl::string_view message)
+      ABSL_LOCKS_EXCLUDED(mutex_);
 
   // Stores the provided message within a ReadResponse in an internal map such
   // that the ReadResponse will be returned in response to a later ReadRequest
   // for the given uri.
   absl::Status StorePlaintextMessage(absl::string_view uri,
-                                     absl::string_view message);
+                                     absl::string_view message)
+      ABSL_LOCKS_EXCLUDED(mutex_);
 
   // Removes the entry with the given id from the internal map of ReadResponses.
-  absl::Status RemoveMessage(absl::string_view id);
+  absl::Status RemoveMessage(absl::string_view id) ABSL_LOCKS_EXCLUDED(mutex_);
 
   // Makes a ReadRequest for `alias_id` return the same ReadResponse that is
   // already stored for `existing_id`. This simulates an untrusted server that
   // serves one blob in response to requests for a different blob id.
   absl::Status AliasMessage(absl::string_view existing_id,
-                            absl::string_view alias_id);
+                            absl::string_view alias_id)
+      ABSL_LOCKS_EXCLUDED(mutex_);
 
   std::pair<std::string, std::string> GetInputPublicPrivateKeyPair() {
     return input_public_private_key_pair_;
@@ -95,17 +101,23 @@ class FakeDataReadWriteService
   }
 
   // Returns a list of ids (blob ids or uris) from received ReadRequest args.
-  std::vector<std::string> GetReadRequestIds() { return read_request_ids_; }
+  std::vector<std::string> GetReadRequestIds() ABSL_LOCKS_EXCLUDED(mutex_) {
+    absl::MutexLock lock(mutex_);
+    return read_request_ids_;
+  }
 
   // Returns a map of key to plaintext messages received by the Write endpoint.
-  std::map<std::string, std::string> GetReleasedData() {
+  std::map<std::string, std::string> GetReleasedData()
+      ABSL_LOCKS_EXCLUDED(mutex_) {
+    absl::MutexLock lock(mutex_);
     return released_data_;
   }
 
   // Returns a map of key to state change pairs received by the Write endpoint.
   std::map<std::string, std::pair<std::optional<std::optional<std::string>>,
                                   std::optional<std::string>>>
-  GetReleasedStateChanges() {
+  GetReleasedStateChanges() ABSL_LOCKS_EXCLUDED(mutex_) {
+    absl::MutexLock lock(mutex_);
     return released_state_changes_;
   }
 
@@ -128,27 +140,29 @@ class FakeDataReadWriteService
   fcp::confidential_compute::EcdsaP256R1Signer kms_signer_;
   fcp::confidential_compute::EcdsaP256R1Signer vm_signer_;
 
+  mutable absl::Mutex mutex_;
+
   // Map that stores the ReadResponse to return for a ReadRequest with a
   // particular id (a blob id for client data or uri for intermediate encrypted
   // recovery info).
   std::map<std::string, fcp::confidentialcompute::outgoing::ReadResponse>
-      id_to_read_response_;
+      id_to_read_response_ ABSL_GUARDED_BY(mutex_);
 
   // List of ids (blob ids or uris) from received ReadRequest args.
-  std::vector<std::string> read_request_ids_;
+  std::vector<std::string> read_request_ids_ ABSL_GUARDED_BY(mutex_);
 
   // A decryptor that can be used to retrieve the plaintext message from a
   // WriteRequest.
   fcp::confidential_compute::MessageDecryptor message_decryptor_;
 
   // A map of key to plaintext messages received by the Write endpoint.
-  std::map<std::string, std::string> released_data_;
+  std::map<std::string, std::string> released_data_ ABSL_GUARDED_BY(mutex_);
 
   // A map of key to state change pairs (initial state, updated state) received
   // by the Write endpoint.
   std::map<std::string, std::pair<std::optional<std::optional<std::string>>,
                                   std::optional<std::string>>>
-      released_state_changes_;
+      released_state_changes_ ABSL_GUARDED_BY(mutex_);
 };
 
 }  // namespace confidential_federated_compute::program_executor_tee
