@@ -1,0 +1,102 @@
+# Build TFF's C++ TensorFlow executor libraries and in-process pybind11
+# `tensorflow_bindings` extension against the `@org_tensorflow` source build
+# instead of `@pypi//tensorflow:{tf_header_lib,libtensorflow_framework,libtensorflow_cc}`.
+#
+# The prebuilt `tensorflow_cpu==2.22.0` wheel is compiled against protobuf 31.1
+# (`PROTOBUF_VERSION == 6031001`), whereas CFC builds C++ targets against
+# protobuf 33.x.
+
+diff --git tensorflow_federated/cc/core/impl/executors/BUILD tensorflow_federated/cc/core/impl/executors/BUILD
+--- tensorflow_federated/cc/core/impl/executors/BUILD
++++ tensorflow_federated/cc/core/impl/executors/BUILD
+@@ -196,9 +196,13 @@ cc_library(
+         "@com_google_absl//absl/strings",
+         "@com_google_absl//absl/strings:string_view",
+         "@com_google_absl//absl/types:span",
+-        "@pypi//tensorflow:libtensorflow_cc",
+-        "@pypi//tensorflow:libtensorflow_framework",
+-        "@pypi//tensorflow:tf_header_lib",
++        "@org_tensorflow//tensorflow/cc:array_ops",
++        "@org_tensorflow//tensorflow/cc:cc_ops",
++        "@org_tensorflow//tensorflow/cc:ops",
++        "@org_tensorflow//tensorflow/cc:scope",
++        "@org_tensorflow//tensorflow/core:framework",
++        "@org_tensorflow//tensorflow/core:graph",
++        "@org_tensorflow//tensorflow/core:protos_all_cc",
+     ],
+ )
+ 
+@@ -243,9 +247,11 @@ cc_library(
+         "@com_google_absl//absl/strings",
+         "@federated_language//federated_language/proto:computation_cc_proto",
+         "@federated_language//federated_language/proto:data_type_cc_proto",
+-        "@pypi//tensorflow:libtensorflow_cc",
+-        "@pypi//tensorflow:libtensorflow_framework",
+-        "@pypi//tensorflow:tf_header_lib",
++        "@org_tensorflow//tensorflow/cc:scope",
++        "@org_tensorflow//tensorflow/core:framework",
++        "@org_tensorflow//tensorflow/core:graph",
++        "@org_tensorflow//tensorflow/core:portable_gif_internal",
++        "@org_tensorflow//tensorflow/core:protos_all_cc",
+     ],
+ )
+ 
+@@ -786,9 +792,11 @@ cc_library(
+         "@com_google_absl//absl/strings",
+         "@com_google_absl//absl/strings:string_view",
+         "@com_google_absl//absl/synchronization",
+-        "@pypi//tensorflow:libtensorflow_cc",
+-        "@pypi//tensorflow:libtensorflow_framework",
+-        "@pypi//tensorflow:tf_header_lib",
++        "@org_tensorflow//tensorflow/core:framework",
++        "@org_tensorflow//tensorflow/core:protos_all_cc",
++        "@org_tensorflow//tensorflow/core/common_runtime:device_mgr",
++        "@org_tensorflow//tensorflow/core/common_runtime:session",
++        "@org_tensorflow//tensorflow/core/common_runtime:session_options",
+     ],
+ )
+ 
+@@ -944,12 +952,10 @@ pybind_extension(
+     linkopts = select({
+         "@platforms//os:osx": [
+             "-Wl,-exported_symbols_list,$(location :pybind_exported_symbols.lds)",
+-            "-Wl,-rpath,@loader_path/../../../../../tensorflow",
+         ],
+         "@platforms//os:linux": [
+             "-Wl,--exclude-libs,ALL",
+             "-Wl,--version-script,$(location :pybind_version_script.lds)",
+-            "-Wl,-rpath,$$ORIGIN/../../../../../tensorflow",
+         ],
+         "//conditions:default": [],
+     }),
+@@ -992,9 +998,10 @@ cc_library(
+         "@com_google_absl//absl/synchronization",
+         "@com_google_absl//absl/types:span",
+         "@federated_language//federated_language/proto:computation_cc_proto",
+-        "@pypi//tensorflow:libtensorflow_cc",
+-        "@pypi//tensorflow:libtensorflow_framework",
+-        "@pypi//tensorflow:tf_header_lib",
++        "@org_tensorflow//tensorflow/core:framework",
++        "@org_tensorflow//tensorflow/core:protos_all_cc",
++        "@org_tensorflow//tensorflow/core:tensorflow",
++        "@org_tensorflow//tensorflow/core/common_runtime:session",
+     ],
+ )
+ 
+@@ -1085,11 +1092,13 @@ cc_library(
+         "@com_google_absl//absl/strings:cord",
+         "@com_google_absl//absl/types:span",
+         "@com_google_protobuf//:protobuf_lite",
++        "@eigen",
+         "@federated_language//federated_language/proto:array_cc_proto",
+         "@federated_language//federated_language/proto:data_type_cc_proto",
+-        "@pypi//tensorflow:libtensorflow_cc",
+-        "@pypi//tensorflow:libtensorflow_framework",
+-        "@pypi//tensorflow:tf_header_lib",
++        "@org_tensorflow//tensorflow/core:framework",
++        "@org_tensorflow//tensorflow/core:portable_gif_internal",
++        "@org_tensorflow//tensorflow/core:protos_all_cc",
++        "@org_tensorflow//tensorflow/core/platform:tensor_coding",
+     ],
+ )
+ 

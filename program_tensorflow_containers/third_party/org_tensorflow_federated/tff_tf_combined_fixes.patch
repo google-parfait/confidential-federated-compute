@@ -1,8 +1,7 @@
 diff --git tensorflow_federated/BUILD tensorflow_federated/BUILD
-index 0704e19..7fe6a70 100644
 --- tensorflow_federated/BUILD
 +++ tensorflow_federated/BUILD
-@@ -23,6 +23,20 @@ py_library(
+@@ -28,6 +28,21 @@ py_library(
          "//tensorflow_federated/python/learning",
          "//tensorflow_federated/python/program",
          "//tensorflow_federated/python/simulation",
@@ -11,23 +10,23 @@ index 0704e19..7fe6a70 100644
 +        "@pypi//attrs",
 +        "@pypi//cachetools",
 +        "@pypi//dm_tree",
++        "@pypi//googleapis_common_protos",
 +        "@pypi//keras",
 +        "@pypi//ml_dtypes",
 +        "@pypi//numpy",
 +        "@pypi//portpicker",
++        "@pypi//protobuf",
 +        "@pypi//scipy",
++        "@pypi//tensorflow_cpu",
 +        "@pypi//tqdm",
 +        "@pypi//typing_extensions",
-+        "@pypi//tensorflow_cpu",
-+        "@pypi//googleapis_common_protos",
      ],
  )
  
 diff --git tensorflow_federated/cc/core/impl/executors/executor_bindings.cc tensorflow_federated/cc/core/impl/executors/executor_bindings.cc
-index facf67d..e655ef7 100644
 --- tensorflow_federated/cc/core/impl/executors/executor_bindings.cc
 +++ tensorflow_federated/cc/core/impl/executors/executor_bindings.cc
-@@ -31,7 +31,7 @@ limitations under the License
+@@ -33,7 +33,7 @@ limitations under the License
  #include "absl/status/status.h"
  #include "absl/status/statusor.h"
  #include "absl/strings/str_cat.h"

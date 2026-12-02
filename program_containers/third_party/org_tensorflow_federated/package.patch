@@ -3,13 +3,13 @@
 #   * Removes the TensorFlow-related dependencies.
 #   * Removes the TensorFlow-related imports.
 #   * Do not automatically create an execution context when TFF is loaded.
-#   * Make local_cpp_executor_factory throw an error since it is unsupported when TensorFlow doesn't exist. 
+#   * Stub local_cpp_executor_factory in tff.framework since cpp_executor_factory
+#     depends on TensorFlow bindings, which are not available in this environment.
 
 diff --git tensorflow_federated/BUILD tensorflow_federated/BUILD
-index 0704e191f..f7c2ba693 100644
 --- tensorflow_federated/BUILD
 +++ tensorflow_federated/BUILD
-@@ -13,16 +13,18 @@ py_library(
+@@ -18,16 +18,19 @@ py_library(
      visibility = ["//visibility:public"],
      deps = [
          ":version",
@@ -32,17 +32,17 @@ index 0704e191f..f7c2ba693 100644
 +        "@pypi//ml_dtypes",
 +        "@pypi//numpy",
 +        "@pypi//portpicker",
++        "@pypi//protobuf",
 +        "@pypi//typing_extensions",
      ],
  )
-
+ 
 diff --git tensorflow_federated/__init__.py tensorflow_federated/__init__.py
-index e3c73099f..00b1eb390 100644
 --- tensorflow_federated/__init__.py
 +++ tensorflow_federated/__init__.py
-@@ -16,26 +16,14 @@
+@@ -16,29 +16,16 @@
  import sys
-
+ 
  # pylint: disable=g-bad-import-order,g-importing-member
 -from tensorflow_federated.python import aggregators
 -from tensorflow_federated.python import analytics
@@ -56,10 +56,10 @@ index e3c73099f..00b1eb390 100644
 -from tensorflow_federated.python.core.environments import tensorflow
  from tensorflow_federated.version import __version__
  # pylint: enable=g-bad-import-order,g-importing-member
-
+ 
  if sys.version_info < (3, 9):
    raise RuntimeError('TFF only supports Python versions 3.9 or later.')
-
+ 
 -# Initialize a default execution context. This is implicitly executed the
 -# first time a module in the `core` package is imported.
 -backends.native.set_sync_local_cpp_execution_context()
@@ -67,24 +67,38 @@ index e3c73099f..00b1eb390 100644
  # Remove packages that are not part of the public API but are picked up due to
  # the directory structure. The python import statements above implicitly add
  # these to locals().
-
-diff --git tensorflow_federated/python/core/impl/executor_stacks/BUILD tensorflow_federated/python/core/impl/executor_stacks/BUILD
-index e0657e2..a9a3b68 100644
---- tensorflow_federated/python/core/impl/executor_stacks/BUILD
-+++ tensorflow_federated/python/core/impl/executor_stacks/BUILD
-@@ -55,5 +55,4 @@
-     name = "executor_factory",
-     srcs = ["executor_factory.py"],
--    data = ["//tensorflow_federated/data:worker_binary"],
-     tags = ["ignore_for_dep=third_party.py.IPython.get_ipython"],
+ del python  # pylint: disable=undefined-variable  # pyrefly: ignore[unbound-name]
+ del proto  # pylint: disable=undefined-variable  # pyrefly: ignore[unbound-name]
+-del cc  # pylint: disable=undefined-variable  # pyrefly: ignore[unbound-name]
+diff --git tensorflow_federated/python/core/framework/BUILD tensorflow_federated/python/core/framework/BUILD
+--- tensorflow_federated/python/core/framework/BUILD
++++ tensorflow_federated/python/core/framework/BUILD
+@@ -19,7 +19,6 @@ py_library(
      deps = [
-
-diff --git tensorflow_federated/python/core/impl/executor_stacks/executor_factory.py tensorflow_federated/python/core/impl/executor_stacks/executor_factory.py
---- tensorflow_federated/python/core/impl/executor_stacks/executor_factory.py
-+++ tensorflow_federated/python/core/impl/executor_stacks/executor_factory.py
-@@ -61,2 +61,5 @@
-   """
+         "//tensorflow_federated/python/core/impl/compiler:transformations",
+         "//tensorflow_federated/python/core/impl/execution_contexts:mergeable_comp_execution_context",
+-        "//tensorflow_federated/python/core/impl/executor_stacks:cpp_executor_factory",
+         "//tensorflow_federated/python/core/impl/executor_stacks:python_executor_stacks",
+         "//tensorflow_federated/python/core/impl/executors:remote_executor",
+         "//tensorflow_federated/python/core/impl/executors:remote_executor_grpc_stub",
+diff --git tensorflow_federated/python/core/framework/__init__.py tensorflow_federated/python/core/framework/__init__.py
+--- tensorflow_federated/python/core/framework/__init__.py
++++ tensorflow_federated/python/core/framework/__init__.py
+@@ -17,7 +17,6 @@
+ from tensorflow_federated.python.core.impl.compiler.transformations import to_call_dominant
+ from tensorflow_federated.python.core.impl.execution_contexts.mergeable_comp_execution_context import MergeableCompExecutionContext
+ from tensorflow_federated.python.core.impl.execution_contexts.mergeable_comp_execution_context import MergeableCompForm
+-from tensorflow_federated.python.core.impl.executor_stacks.cpp_executor_factory import local_cpp_executor_factory
+ from tensorflow_federated.python.core.impl.executor_stacks.python_executor_stacks import ResourceManagingExecutorFactory
+ from tensorflow_federated.python.core.impl.executors.remote_executor import RemoteExecutor
+ from tensorflow_federated.python.core.impl.executors.remote_executor_grpc_stub import RemoteExecutorGrpcStub
+@@ -25,3 +24,9 @@ from tensorflow_federated.python.core.impl.executors.remote_executor_stub import
+ from tensorflow_federated.python.core.impl.executors.value_serialization import deserialize_value
+ from tensorflow_federated.python.core.impl.executors.value_serialization import serialize_value
+ # pylint: enable=g-importing-member
++
++
++def local_cpp_executor_factory(*args, **kwargs):
 +  raise NotImplementedError(
-+      "local_cpp_executor_factory is not supported in this environment."
++      'local_cpp_executor_factory is not supported in this environment.'
 +  )
-

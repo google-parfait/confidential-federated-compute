@@ -319,18 +319,20 @@ http_archive(
            -e 's|"@eigen"|"@eigen_archive//:eigen3"|g' \
            -e 's|@com_google_googletest|@googletest|g' \
            -e '/"@pybind11_abseil\/\/pybind11_abseil:status",/d' \
+           -e '/"\/\/tools\/python_package:python_package_tool",/d' \
            -e 's|@pypi//dp_accounting|@dp_accounting//dp_accounting|g' \
            -e 's|"@pypi//tensorflow"|"@pypi//tensorflow_cpu"|g' \
            -e 's|"@pypi//tensorflow:pkg"|"@pypi//tensorflow_cpu:pkg"|g' {} +""",
     ],
     patches = [
+        "//third_party/org_tensorflow_federated:tensorflow_source_deps.patch",
         "//third_party/org_tensorflow_federated:tff_tf_combined_fixes.patch",
         "@@confidential-federated-compute-program+//third_party/org_tensorflow_federated:executor.patch",
         "@@confidential-federated-compute-program+//third_party/org_tensorflow_federated:mergeable_comp_overrides.patch",
     ],
-    sha256 = "1fe9514beaa391fb17327c08d52271f2a653585e4ddfa33c4c0c8ac72238dd95",
-    strip_prefix = "tensorflow-federated-8bf7d070cd1cebdc63fe35ba153f0e0286c3a02a",
-    url = "https://github.com/google-parfait/tensorflow-federated/archive/8bf7d070cd1cebdc63fe35ba153f0e0286c3a02a.tar.gz",
+    sha256 = "e9441dab518288f4d030b303fa461781247c8ebab4ea81bfa2ce26d0d8ac9479",
+    strip_prefix = "tensorflow-federated-c01f1bf59d430d50bfde19dc8523970135badce1",
+    url = "https://github.com/google-parfait/tensorflow-federated/archive/c01f1bf59d430d50bfde19dc8523970135badce1.tar.gz",
 )
 
 http_archive(
