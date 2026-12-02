@@ -15,9 +15,9 @@
 use crate::apps::willow::reputable_decryptor::service::{
     KeyStateSnapshot, ReputableDecryptorSnapshot,
 };
+use crate::secure_aggregation::willow::AggregationConfigProto;
 use alloc::collections::BTreeMap;
 use alloc::format;
-use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use prost::bytes::Bytes;
 use protobuf::AsView;
@@ -44,22 +44,24 @@ pub fn convert_from_prost<PR: prost::Message, PB: Parse>(pr_msg: &PR) -> Result<
         .map_err(|e| status::internal(&format!("failed to parse bytes to protobuf: {:?}", e)))
 }
 
-/// Persistent state wrapper combining the compact PRNG seed with a tracking
-/// sequential index.
+/// Persistent state wrapper combining the compact PRNG seed, session
+/// aggregation config, and a tracking sequential index.
 ///
-/// Rather than storing the full `willow_v1_decryptor::DecryptorState` (which
-/// contains the heavy RLWE secret key share `sk_share` consisting of large
-/// polynomials), we store only the 32-byte `prng_seed` from which all key
-/// materials can be reconstructed on the fly. This keeps the persisted state
-/// and snapshot sizes extremely small for the replicated Raft log.
+/// Rather than storing the full `decryptor::DecryptorState` (which contains
+/// the heavy RLWE secret key share `sk_share` consisting of large polynomials),
+/// we store only the 32-byte `prng_seed` and `aggregation_config` from which
+/// all key materials can be reconstructed on the fly. This keeps the persisted
+/// state and snapshot sizes extremely small for the replicated Raft log.
 pub struct OrderedDecryptorState {
     pub prng_seed: Vec<u8>,
     pub sequential_order: i64,
+    pub aggregation_config: AggregationConfigProto,
 }
 
-/// Bounded collection state mapping target keys to their operational states.
+/// Bounded collection state mapping raw `key_id` bytes to their operational
+/// states.
 pub struct ReputableDecryptorState {
-    pub decryptor_states: BTreeMap<String, OrderedDecryptorState>,
+    pub decryptor_states: BTreeMap<Vec<u8>, OrderedDecryptorState>,
     pub max_number_of_decryptor_states: usize,
 }
 
@@ -75,9 +77,10 @@ impl ReputableDecryptorState {
     /// state and the evicted key ID (if any).
     pub fn get_or_insert_key_state(
         &mut self,
-        key_id: &str,
+        key_id: &[u8],
         prng_seed: Vec<u8>,
-    ) -> (&mut OrderedDecryptorState, Option<String>) {
+        aggregation_config: AggregationConfigProto,
+    ) -> (&mut OrderedDecryptorState, Option<Vec<u8>>) {
         let mut evicted = None;
         if !self.decryptor_states.contains_key(key_id) {
             while self.decryptor_states.len() >= self.max_number_of_decryptor_states
@@ -90,14 +93,18 @@ impl ReputableDecryptorState {
             let highest_sequential_order =
                 self.decryptor_states.values().map(|k| k.sequential_order).max().unwrap_or(0);
             self.decryptor_states.insert(
-                key_id.to_string(),
-                OrderedDecryptorState { prng_seed, sequential_order: highest_sequential_order + 1 },
+                key_id.to_vec(),
+                OrderedDecryptorState {
+                    prng_seed,
+                    sequential_order: highest_sequential_order + 1,
+                    aggregation_config,
+                },
             );
         }
         (self.decryptor_states.get_mut(key_id).unwrap(), evicted)
     }
 
-    fn remove_oldest_key_state(&mut self) -> Option<String> {
+    fn remove_oldest_key_state(&mut self) -> Option<Vec<u8>> {
         let oldest_key = self
             .decryptor_states
             .iter()
@@ -115,9 +122,10 @@ impl ReputableDecryptorState {
         let mut snapshot = ReputableDecryptorSnapshot::default();
         for (key_id, state) in &self.decryptor_states {
             let key_proto = KeyStateSnapshot {
-                key_id: key_id.clone(),
+                key_id: Bytes::from(key_id.clone()),
                 sequential_order: state.sequential_order,
                 decryptor_state: Bytes::from(state.prng_seed.clone()),
+                aggregation_config: Some(state.aggregation_config.clone()),
             };
 
             snapshot.key_states.push(key_proto);
@@ -129,16 +137,21 @@ impl ReputableDecryptorState {
         &mut self,
         snapshot: ReputableDecryptorSnapshot,
     ) -> Result<(), StatusError> {
-        self.decryptor_states.clear();
+        let mut loaded = BTreeMap::new();
         for key_proto in snapshot.key_states {
-            self.decryptor_states.insert(
-                key_proto.key_id,
+            let aggregation_config = key_proto.aggregation_config.ok_or_else(|| {
+                status::invalid_argument("missing aggregation_config in KeyStateSnapshot")
+            })?;
+            loaded.insert(
+                key_proto.key_id.to_vec(),
                 OrderedDecryptorState {
                     prng_seed: key_proto.decryptor_state.to_vec(),
                     sequential_order: key_proto.sequential_order,
+                    aggregation_config,
                 },
             );
         }
+        self.decryptor_states = loaded;
         Ok(())
     }
 }

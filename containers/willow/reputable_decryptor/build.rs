@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::io::Result;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn main() -> Result<()> {
     let secure_aggregation_proto_file = std::env::var("SECURE_AGGREGATION_PROTO_PATH")
@@ -47,7 +47,10 @@ fn main() -> Result<()> {
     let shell_encryption_dir = Path::new(shell_encryption_root);
 
     micro_rpc_build::compile(
-        &["proto/willow_reputable_decryptor.proto"],
+        &[
+            PathBuf::from("proto/willow_reputable_decryptor.proto"),
+            secure_aggregation_dir.join("willow/proto/willow/reputable_decryptor.proto"),
+        ],
         &[Path::new("proto"), secure_aggregation_dir, shell_encryption_dir],
         micro_rpc_build::CompileOptions {
             bytes: vec![

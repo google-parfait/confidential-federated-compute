@@ -18,18 +18,19 @@ package apps.willow.multi_decryptor.service;
 
 import "proto/willow_committee_selector.proto";
 import "proto/willow_reputable_decryptor.proto";
+import "willow/proto/willow/reputable_decryptor.proto";
 
 message MultiDecryptorRequest {
   oneof msg {
     apps.willow.committee_selector.service.CommitteeSelectorRequest committee_selector = 1;
-    apps.willow.reputable_decryptor.service.ReputableDecryptorRequest reputable_decryptor = 2;
+    secure_aggregation.willow.ReputableDecryptorRequest reputable_decryptor = 2;
   }
 }
 
 message MultiDecryptorResponse {
   oneof msg {
     apps.willow.committee_selector.service.CommitteeSelectorResponse committee_selector = 1;
-    apps.willow.reputable_decryptor.service.ReputableDecryptorResponse reputable_decryptor = 2;
+    secure_aggregation.willow.ReputableDecryptorResponse reputable_decryptor = 2;
   }
 }
 
@@ -47,6 +48,8 @@ message MultiDecryptorSnapshot {
 
 message MultiDecryptorConfig {
   int32 max_number_of_committees = 1;
+  // Deprecated: per-session max_number_of_decryptors now comes from
+  // AggregationConfigProto. Kept for config wire compatibility.
   int32 max_number_of_decryptors = 2;
   int32 max_number_of_keys = 3;
 }
