@@ -13,6 +13,7 @@
 # limitations under the License.
 
 load("@bazel_toolchains//rules/exec_properties:exec_properties.bzl", "create_rbe_exec_properties_dict")
+load("@confidential_federated_compute_program//program_executor_tee:linkopts.bzl", "BINARY_LINKOPTS", "BINARY_SYMBOLS", "PYBIND_LINKOPTS", "PYBIND_SYMBOLS", "STRIP_OPT_LINKOPTS")
 load("@confidential_federated_compute_program//program_executor_tee:pkg_tar_runfiles.bzl", "pkg_tar_runfiles")
 load("@confidential_federated_compute_program//program_executor_tee:python_runtime.bzl", "trusted_py_runtime")
 load("@oak//bazel:defs.bzl", "oci_runtime_bundle")
@@ -65,6 +66,8 @@ py_library(
 pybind_extension(
     name = "fake_service_bindings_tensorflow",
     srcs = ["fake_service_bindings_tensorflow.cc"],
+    additional_linker_inputs = [PYBIND_SYMBOLS],
+    linkopts = PYBIND_LINKOPTS,
     deps = [
         "@confidential_federated_compute_program//program_executor_tee/program_context/cc:fake_computation_delegation_service",
         "@confidential_federated_compute_program//program_executor_tee/program_context/cc:fake_data_read_write_service",
@@ -77,6 +80,8 @@ pybind_extension(
 pybind_extension(
     name = "computation_runner_bindings_tensorflow",
     srcs = ["computation_runner_bindings_tensorflow.cc"],
+    additional_linker_inputs = [PYBIND_SYMBOLS],
+    linkopts = PYBIND_LINKOPTS + STRIP_OPT_LINKOPTS,
     deps = [
         "@confidential_federated_compute_program//program_executor_tee/program_context/cc:computation_runner_bindings",
         "@org_tensorflow//tensorflow/compiler/jit:xla_cpu_jit",
@@ -154,13 +159,13 @@ cc_test(
     name = "confidential_transform_server_test",
     size = "medium",
     srcs = ["confidential_transform_server_test.cc"],
-    additional_linker_inputs = [":hide_symbols.lds"],
+    additional_linker_inputs = [BINARY_SYMBOLS],
     data = [":testdata"],
     env = {
         "PYTHONPATH": "$(PYTHONPATH)",
         "PYTHONHOME": "$(PYTHONHOME)",
     },
-    linkopts = ["-Wl,--version-script=$(execpath :hide_symbols.lds)"],
+    linkopts = BINARY_LINKOPTS,
     linkstatic = True,
     tags = ["noasan"],
     toolchains = [":trusted_program_py_runtime"],
@@ -186,13 +191,11 @@ cc_binary(
 cc_binary(
     name = "main",
     srcs = ["main.cc"],
-    additional_linker_inputs = [":hide_symbols.lds"],
+    additional_linker_inputs = [BINARY_SYMBOLS],
     data = [
         ":libz.so.1",
     ],
-    linkopts = [
-        "-Wl,-s",
-        "-Wl,--version-script=$(execpath :hide_symbols.lds)",
+    linkopts = BINARY_LINKOPTS + [
         # Bazel symlinks won't make it into the container tarball, so we need
         # to include the path of libpython since the Bazel _solib symlink will
         # be missing. Note: $(PYTHONHOME) ends in a slash, and the linker does
@@ -204,7 +207,7 @@ cc_binary(
         # Enable transitive lookups (e.g. libz required by numpy) to search the
         # rpath.
         "-Wl,--disable-new-dtags",
-    ],
+    ] + STRIP_OPT_LINKOPTS,
     linkstatic = True,
     local_defines = [
         "CPP_PYTHON_PATH=\\\"$(PYTHONPATH)\\\"",
@@ -227,6 +230,8 @@ cc_binary(
 cc_binary(
     name = "worker_main_tensorflow",
     srcs = ["worker_main_tensorflow.cc"],
+    additional_linker_inputs = [BINARY_SYMBOLS],
+    linkopts = BINARY_LINKOPTS + STRIP_OPT_LINKOPTS,
     tags = ["noasan"],
     deps = [
         "@com_github_grpc_grpc//:grpc++",

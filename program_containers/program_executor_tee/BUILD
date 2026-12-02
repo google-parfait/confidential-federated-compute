@@ -18,10 +18,39 @@ load("@rules_oci//oci:defs.bzl", "oci_image")
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("@rules_proto//proto:defs.bzl", "proto_library")
 load("@rules_python//python:defs.bzl", "py_library")
+load("//program_executor_tee:linkopts.bzl", "BINARY_LINKOPTS", "BINARY_SYMBOLS", "STRIP_OPT_LINKOPTS")
 load("//program_executor_tee:pkg_tar_runfiles.bzl", "pkg_tar_runfiles")
 load("//program_executor_tee:python_runtime.bzl", "trusted_py_runtime")
 
 package(features = ["layering_check"])
+
+exports_files(
+    [
+        "binary_symbols.lds",
+        "pybind_symbols.lds",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# Matches optimized (-c opt) builds to enable -Wl,-S debug-only stripping
+# (keeping .symtab and .strtab for CHECK and LOG(FATAL) stack traces).
+config_setting(
+    name = "opt_mode",
+    values = {"compilation_mode": "opt"},
+    visibility = ["//visibility:public"],
+)
+
+# Overrides opt_mode when --strip=never is set so -c opt builds skip -Wl,-S
+# debug-only stripping and keep debug info alongside .symtab and .strtab (for
+# example, -c opt --copt=-gmlt --strip=never).
+config_setting(
+    name = "opt_mode_no_strip",
+    values = {
+        "compilation_mode": "opt",
+        "strip": "never",
+    },
+    visibility = ["//visibility:public"],
+)
 
 ###############################################################################
 # Basic root
@@ -159,6 +188,7 @@ cc_test(
     name = "confidential_transform_server_test",
     size = "medium",
     srcs = ["confidential_transform_server_test.cc"],
+    additional_linker_inputs = [BINARY_SYMBOLS],
     data = [
         "testdata/test_reference_values.txtpb",
     ],
@@ -166,6 +196,8 @@ cc_test(
         "PYTHONPATH": "$(PYTHONPATH)",
         "PYTHONHOME": "$(PYTHONHOME)",
     },
+    linkopts = BINARY_LINKOPTS,
+    linkstatic = True,
     tags = ["noasan"],
     toolchains = [":trusted_program_py_runtime"],
     deps = [
@@ -187,6 +219,8 @@ cc_test(
 cc_binary(
     name = "root_main_basic",
     srcs = ["root_main_basic.cc"],
+    additional_linker_inputs = [BINARY_SYMBOLS],
+    linkopts = BINARY_LINKOPTS + STRIP_OPT_LINKOPTS,
     linkstatic = True,
     local_defines = [
         "CPP_PYTHON_PATH=\\\"$(PYTHONPATH)\\\"",
@@ -285,10 +319,12 @@ cc_library(
 cc_test(
     name = "confidential_transform_server_xla_test",
     srcs = ["confidential_transform_server_xla_test.cc"],
+    additional_linker_inputs = [BINARY_SYMBOLS],
     env = {
         "PYTHONPATH": "$(PYTHONPATH)",
         "PYTHONHOME": "$(PYTHONHOME)",
     },
+    linkopts = BINARY_LINKOPTS,
     linkstatic = True,
     tags = ["noasan"],
     toolchains = [":trusted_program_py_xla_runtime"],
@@ -307,6 +343,8 @@ cc_test(
 cc_binary(
     name = "root_main_xla",
     srcs = ["root_main_xla.cc"],
+    additional_linker_inputs = [BINARY_SYMBOLS],
+    linkopts = BINARY_LINKOPTS + STRIP_OPT_LINKOPTS,
     linkstatic = True,
     local_defines = [
         "CPP_PYTHON_PATH=\\\"$(PYTHONPATH)\\\"",
@@ -385,6 +423,8 @@ cc_library(
 cc_binary(
     name = "worker_main_xla",
     srcs = ["worker_main_xla.cc"],
+    additional_linker_inputs = [BINARY_SYMBOLS],
+    linkopts = BINARY_LINKOPTS + STRIP_OPT_LINKOPTS,
     tags = ["noasan"],
     deps = [
         ":program_worker_server",
