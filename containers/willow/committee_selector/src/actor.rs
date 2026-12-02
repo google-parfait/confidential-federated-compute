@@ -13,15 +13,18 @@
 // limitations under the License.
 
 use crate::apps::willow::committee_selector::service::{
-    CheckCommitteeStatusRequest, CheckCommitteeStatusResponse, CommitteeSelectorConfig,
-    CommitteeSelectorEvent, CommitteeSelectorRequest, CommitteeSelectorResponse,
-    CommitteeSelectorSnapshot, CommitteeSelectorStatus, CreateCommitteeEvent,
-    CreateCommitteeRequest, CreateCommitteeResponse, EndorsementStatus, SampleCommitteeEvent,
-    SampleCommitteeRequest, VolunteerBatchForCommitteeEvent, VolunteerBatchForCommitteeRequest,
-    VolunteerBatchForCommitteeResponse, committee_selector_event, committee_selector_request,
-    committee_selector_response,
+    CommitteeSelectorConfig, CommitteeSelectorEvent, CommitteeSelectorSnapshot, CommitteeStatus,
+    CreateCommitteeEvent, SampleCommitteeEvent, VolunteerBatchForCommitteeEvent,
+    VolunteerKeyDigest, committee_selector_event,
 };
-use crate::selector::{CommitteeSelector, fingerprint};
+use crate::secure_aggregation::willow::{
+    CheckCommitteeStatusRequest, CommitteeSelectorRequest, CommitteeSelectorResponse,
+    CommitteeSelectorStatus, CommitteeStatusResponse, CreateCommitteeRequest,
+    CreateCommitteeResponse, EndorsementStatus, SampleCommitteeRequest,
+    VolunteerBatchForCommitteeRequest, VolunteerBatchForCommitteeResponse,
+    committee_selector_request, committee_selector_response, committee_status_response,
+};
+use crate::selector::{CommitteeSelector, DEFAULT_MAX_NUMBER_OF_COMMITTEES, fingerprint};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::{boxed::Box, vec::Vec};
@@ -98,7 +101,7 @@ impl CommitteeSelectorActor {
         CommitteeSelectorActor {
             reference_values,
             context: None,
-            selector: CommitteeSelector::new(0),
+            selector: CommitteeSelector::new(DEFAULT_MAX_NUMBER_OF_COMMITTEES),
         }
     }
 
@@ -167,16 +170,14 @@ impl CommitteeSelectorActor {
         let mut volunteer_key_digests = Vec::new();
 
         for volunteer_request in volunteer_batch_for_committee_request.volunteers {
-            let public_key = &volunteer_request.public_key;
+            let public_key = &volunteer_request.member_public_key;
             let public_key_digest = fingerprint(public_key) as i64;
-            let key_endorsement_status = EndorsementStatus::Valid;
+            let key_endorsement_status = EndorsementStatus::AndroidKeyAttestationValid;
 
-            volunteer_key_digests.push(
-                crate::apps::willow::committee_selector::service::VolunteerKeyDigest {
-                    public_key_digest,
-                    key_endorsement_status: key_endorsement_status.into(),
-                },
-            );
+            volunteer_key_digests.push(VolunteerKeyDigest {
+                public_key_digest,
+                key_endorsement_status: key_endorsement_status.into(),
+            });
         }
 
         let mut rng_data = Vec::new();
@@ -210,7 +211,10 @@ impl CommitteeSelectorActor {
                 correlation_id,
                 &CommitteeSelectorResponse {
                     msg: Some(committee_selector_response::Msg::VolunteerBatchForCommittee(
-                        VolunteerBatchForCommitteeResponse { assignments },
+                        VolunteerBatchForCommitteeResponse {
+                            volunteer_records: assignments,
+                            volunteer_recorded_attestation: None,
+                        },
                     )),
                 },
             )));
@@ -252,17 +256,16 @@ impl CommitteeSelectorActor {
         let committee_id = sample_committee_event.committee_id;
 
         match self.selector.sample_committee(committee_id) {
-            Ok((status, members, rejected_volunteers_count)) => {
+            Ok((status, members, _rejected_volunteers_count)) => {
                 if context.owned {
                     return Ok(EventOutcome::with_command(ActorCommand::with_header(
                         correlation_id,
                         &CommitteeSelectorResponse {
-                            msg: Some(committee_selector_response::Msg::CheckCommitteeStatus(
-                                CheckCommitteeStatusResponse {
+                            msg: Some(committee_selector_response::Msg::CommitteeStatus(
+                                CommitteeStatusResponse {
                                     committee_id,
-                                    status: status.into(),
-                                    members,
-                                    rejected_volunteers_count: rejected_volunteers_count as i64,
+                                    status: to_sample_committee_status(status).into(),
+                                    committee_members_public_key_digests: members,
                                 },
                             )),
                         },
@@ -291,16 +294,15 @@ impl CommitteeSelectorActor {
         let committee_id = check_committee_status_request.committee_id;
 
         match self.selector.check_committee_status(committee_id) {
-            Some((status, members, rejected_volunteers_count)) => {
+            Some((status, members, _rejected_volunteers_count)) => {
                 Ok(CommandOutcome::with_command(ActorCommand::with_header(
                     correlation_id,
                     &CommitteeSelectorResponse {
-                        msg: Some(committee_selector_response::Msg::CheckCommitteeStatus(
-                            CheckCommitteeStatusResponse {
+                        msg: Some(committee_selector_response::Msg::CommitteeStatus(
+                            CommitteeStatusResponse {
                                 committee_id,
-                                status: status.into(),
-                                members,
-                                rejected_volunteers_count: rejected_volunteers_count as i64,
+                                status: to_sample_committee_status(status).into(),
+                                committee_members_public_key_digests: members,
                             },
                         )),
                     },
@@ -354,7 +356,12 @@ impl Actor for CommitteeSelectorActor {
         self.context = Some(context);
         let config = CommitteeSelectorConfig::decode(self.get_context().config().as_ref())
             .map_err(|_| ActorError::ConfigLoading)?;
-        self.selector.max_number_of_committees = config.max_number_of_committees as usize;
+        if config.max_number_of_committees < 0 {
+            return Err(ActorError::ConfigLoading);
+        }
+        if config.max_number_of_committees > 0 {
+            self.selector.max_number_of_committees = config.max_number_of_committees as usize;
+        }
         Ok(())
     }
 
@@ -513,6 +520,20 @@ impl Actor for CommitteeSelectorActor {
 
     fn get_reference_values(&self) -> ReferenceValues {
         self.reference_values.clone()
+    }
+}
+
+fn to_sample_committee_status(
+    status: CommitteeStatus,
+) -> committee_status_response::SampleCommitteeStatus {
+    match status {
+        CommitteeStatus::AcceptingVolunteers => {
+            committee_status_response::SampleCommitteeStatus::Pending
+        }
+        CommitteeStatus::SelectionComplete => {
+            committee_status_response::SampleCommitteeStatus::Success
+        }
+        CommitteeStatus::Unspecified => committee_status_response::SampleCommitteeStatus::Unknown,
     }
 }
 

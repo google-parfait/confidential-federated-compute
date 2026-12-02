@@ -80,11 +80,14 @@ cargo_build_script(
     name = "build",
     srcs = ["build.rs"],
     build_script_env = {
+        "PROTOBUF_DESCRIPTOR_PROTO_PATH": "$(execpath @com_google_protobuf//:descriptor_proto_srcs)",
         "PROTOC": "$(execpath @com_google_protobuf//:protoc)",
+        "SECURE_AGGREGATION_PROTO_PATH": "$(execpath @secure_aggregation//willow/proto/willow:committee_selector.proto)",
     },
     data = glob(["proto/**"]) + [
         "@com_google_protobuf//:descriptor_proto_srcs",
         "@com_google_protobuf//:well_known_type_protos",
+        "@secure_aggregation//willow/proto/willow:committee_selector.proto",
     ],
     tools = ["@com_google_protobuf//:protoc"],
     deps = ["@oak//micro_rpc_build"],

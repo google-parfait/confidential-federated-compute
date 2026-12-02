@@ -13,14 +13,18 @@
 // limitations under the License.
 
 use crate::apps::willow::committee_selector::service::{
-    CommitteeSelectorSnapshot, CommitteeSnapshot, CommitteeStatus, EndorsementStatus,
-    VolunteerKeyDigest, VolunteerRecord,
+    CommitteeSelectorSnapshot, CommitteeSnapshot, CommitteeStatus, VolunteerKeyDigest,
 };
+use crate::secure_aggregation::willow::{EndorsementStatus, VolunteerRecord};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use slog::{Logger, error};
+
+/// Default maximum number of committees retained in memory when not overridden
+/// by configuration.
+pub const DEFAULT_MAX_NUMBER_OF_COMMITTEES: usize = 128;
 
 /// The minimum number of volunteers a committee must collect before the
 /// selection phase can run.
@@ -133,25 +137,27 @@ impl Committee {
         let k = NUMBER_OF_MEMBERS_PER_COMMITTEE;
 
         // **Reservoir Sampling Algorithm:**
-        // Allows selecting a simple random sample of `k` members from a stream of `n`
-        // incoming volunteers of unknown/arbitrary length in a single pass.
+        // Allows selecting a simple random sample of `k` members from a stream
+        // of `n` incoming volunteers of unknown/arbitrary length in a single
+        // pass.
         //
         // ### Mathematical Properties:
-        // 1. **Uniform Probability:** At any point, every volunteer seen so far has an
-        //    equal probability of being in the current sample of size `k`.
+        // 1. **Uniform Probability:** At any point, every volunteer seen so far
+        //    has an equal probability of being in the current sample of size
+        //    `k`.
         //    - For the first `k` elements (n <= k), we always keep them.
-        //    - For any subsequent `n > k` element, we select it to replace an existing
-        //      element with probability `k/n`. If selected, it uniformly replaces one
-        //      of the `k` items.
-        // 2. **Space Efficiency:** Requires only storing `k` elements (128) in the
-        //    reservoir, rather than all `n` elements. This results in O(k) memory
-        //    complexity instead of O(n), which is crucial for memory-constrained secure
-        //    enclaves.
-        // 3. **Reproducibility & Verifiability:** The random selection index `j` is
-        //    computed using a deterministic hash function over a block of inputs
-        //    including a random seed (sent with the batch), the `committee_id`, and a
-        //    counter `n`. This makes the random choice reproducible across all nodes in
-        //    the distributed nodes.
+        //    - For any subsequent `n > k` element, we select it to replace an
+        //      existing element with probability `k/n`. If selected, it
+        //      uniformly replaces one of the `k` items.
+        // 2. **Space Efficiency:** Requires only storing `k` elements (128) in
+        //    the reservoir, rather than all `n` elements. This results in O(k)
+        //    memory complexity instead of O(n), which is crucial for
+        //    memory-constrained secure enclaves.
+        // 3. **Reproducibility & Verifiability:** The random selection index
+        //    `j` is computed using a deterministic hash function over a block
+        //    of inputs including a random seed (sent with the batch), the
+        //    `committee_id`, and a counter `n`. This makes the random choice
+        //    reproducible across all nodes in the distributed nodes.
         if n <= k {
             self.members.push(volunteer_public_key_digest);
         } else {
@@ -247,7 +253,9 @@ impl CommitteeSelector {
             key_endorsement_status: volunteer_key_digest.key_endorsement_status,
         };
 
-        if volunteer_key_digest.key_endorsement_status != EndorsementStatus::Valid as i32 {
+        if volunteer_key_digest.key_endorsement_status
+            != EndorsementStatus::AndroidKeyAttestationValid as i32
+        {
             return volunteer;
         }
 
@@ -271,7 +279,7 @@ impl CommitteeSelector {
         ) {
             volunteer.committee_id = committee_id;
         } else {
-            volunteer.key_endorsement_status = EndorsementStatus::Duplicate as i32;
+            volunteer.key_endorsement_status = EndorsementStatus::Failed as i32;
         }
 
         volunteer

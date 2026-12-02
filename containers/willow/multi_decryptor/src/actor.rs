@@ -30,8 +30,9 @@ use tcp_runtime::model::{
 };
 use willow_committee_selector_service::actor::CommitteeSelectorActor;
 use willow_committee_selector_service::apps::willow::committee_selector::service::{
-    CommitteeSelectorConfig, CommitteeSelectorEvent, CommitteeSelectorResponse,
+    CommitteeSelectorConfig, CommitteeSelectorEvent,
 };
+use willow_committee_selector_service::secure_aggregation::willow::CommitteeSelectorResponse;
 use willow_reputable_decryptor_service::actor::ReputableDecryptorActor;
 use willow_reputable_decryptor_service::apps::willow::reputable_decryptor::service::{
     ReputableDecryptorConfig, ReputableDecryptorEvent,

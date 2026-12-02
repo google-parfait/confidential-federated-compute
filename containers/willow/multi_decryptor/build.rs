@@ -50,9 +50,30 @@ fn main() -> Result<()> {
     };
     let shell_encryption_dir = Path::new(shell_encryption_root);
 
+    let protobuf_descriptor_proto_file = std::env::var("PROTOBUF_DESCRIPTOR_PROTO_PATH")
+        .expect("PROTOBUF_DESCRIPTOR_PROTO_PATH must be set");
+    let descriptor_suffix = "google/protobuf/descriptor.proto";
+    let protobuf_root = if protobuf_descriptor_proto_file.ends_with(descriptor_suffix) {
+        &protobuf_descriptor_proto_file
+            [..protobuf_descriptor_proto_file.len() - descriptor_suffix.len()]
+    } else {
+        panic!(
+            "PROTOBUF_DESCRIPTOR_PROTO_PATH has unexpected format: {}",
+            protobuf_descriptor_proto_file
+        );
+    };
+    let protobuf_dir = Path::new(protobuf_root);
+
     micro_rpc_build::compile(
         &["proto/multi_decryptor.proto"],
-        &[Path::new("proto"), cs_dir, rd_dir, secure_aggregation_dir, shell_encryption_dir],
+        &[
+            Path::new("proto"),
+            cs_dir,
+            rd_dir,
+            secure_aggregation_dir,
+            shell_encryption_dir,
+            protobuf_dir,
+        ],
         CompileOptions {
             extern_paths: vec![
                 ExternPath::new(
@@ -64,8 +85,20 @@ fn main() -> Result<()> {
                     "::willow_reputable_decryptor_service::apps::willow::reputable_decryptor::service",
                 ),
                 ExternPath::new(
-                    ".secure_aggregation.willow",
-                    "::willow_reputable_decryptor_service::secure_aggregation::willow",
+                    ".secure_aggregation.willow.CommitteeSelectorRequest",
+                    "::willow_committee_selector_service::secure_aggregation::willow::CommitteeSelectorRequest",
+                ),
+                ExternPath::new(
+                    ".secure_aggregation.willow.CommitteeSelectorResponse",
+                    "::willow_committee_selector_service::secure_aggregation::willow::CommitteeSelectorResponse",
+                ),
+                ExternPath::new(
+                    ".secure_aggregation.willow.ReputableDecryptorRequest",
+                    "::willow_reputable_decryptor_service::secure_aggregation::willow::ReputableDecryptorRequest",
+                ),
+                ExternPath::new(
+                    ".secure_aggregation.willow.ReputableDecryptorResponse",
+                    "::willow_reputable_decryptor_service::secure_aggregation::willow::ReputableDecryptorResponse",
                 ),
                 ExternPath::new(".rlwe", "::willow_reputable_decryptor_service::rlwe"),
             ],

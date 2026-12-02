@@ -13,11 +13,43 @@
 // limitations under the License.
 
 use std::io::Result;
+use std::path::{Path, PathBuf};
 
 fn main() -> Result<()> {
+    let secure_aggregation_proto_file = std::env::var("SECURE_AGGREGATION_PROTO_PATH")
+        .expect("SECURE_AGGREGATION_PROTO_PATH must be set");
+
+    let suffix = "willow/proto/willow/committee_selector.proto";
+    let secure_aggregation_root = if secure_aggregation_proto_file.ends_with(suffix) {
+        &secure_aggregation_proto_file[..secure_aggregation_proto_file.len() - suffix.len()]
+    } else {
+        panic!(
+            "SECURE_AGGREGATION_PROTO_PATH has unexpected format: {}",
+            secure_aggregation_proto_file
+        );
+    };
+    let secure_aggregation_dir = Path::new(secure_aggregation_root);
+
+    let protobuf_descriptor_proto_file = std::env::var("PROTOBUF_DESCRIPTOR_PROTO_PATH")
+        .expect("PROTOBUF_DESCRIPTOR_PROTO_PATH must be set");
+    let descriptor_suffix = "google/protobuf/descriptor.proto";
+    let protobuf_root = if protobuf_descriptor_proto_file.ends_with(descriptor_suffix) {
+        &protobuf_descriptor_proto_file
+            [..protobuf_descriptor_proto_file.len() - descriptor_suffix.len()]
+    } else {
+        panic!(
+            "PROTOBUF_DESCRIPTOR_PROTO_PATH has unexpected format: {}",
+            protobuf_descriptor_proto_file
+        );
+    };
+    let protobuf_dir = Path::new(protobuf_root);
+
     micro_rpc_build::compile(
-        &["proto/willow_committee_selector.proto"],
-        &["proto"],
+        &[
+            PathBuf::from("proto/willow_committee_selector.proto"),
+            secure_aggregation_dir.join(suffix),
+        ],
+        &[Path::new("proto"), secure_aggregation_dir, protobuf_dir],
         micro_rpc_build::CompileOptions {
             bytes: vec![
                 ".apps.willow.committee_selector.service.CommitteeSelectorSnapshot".to_string(),

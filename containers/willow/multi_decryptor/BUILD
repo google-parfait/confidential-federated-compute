@@ -31,8 +31,9 @@ cargo_build_script(
     name = "build",
     srcs = ["build.rs"],
     build_script_env = {
-        "PROTOC": "$(execpath @com_google_protobuf//:protoc)",
         "COMMITTEE_SELECTOR_PROTO_FILE": "$(execpath //committee_selector:proto/willow_committee_selector.proto)",
+        "PROTOBUF_DESCRIPTOR_PROTO_PATH": "$(execpath @com_google_protobuf//:descriptor_proto_srcs)",
+        "PROTOC": "$(execpath @com_google_protobuf//:protoc)",
         "REPUTABLE_DECRYPTOR_PROTO_FILE": "$(execpath //reputable_decryptor:proto/willow_reputable_decryptor.proto)",
         "SECURE_AGGREGATION_PROTO_PATH": "$(execpath @secure_aggregation//willow/proto/shell:ciphertexts.proto)",
         "SHELL_ENCRYPTION_PROTO_PATH": "$(execpath @shell-encryption//shell_encryption/rns:rns_serialization.proto)",
@@ -46,6 +47,7 @@ cargo_build_script(
         "@secure_aggregation//willow/proto/shell:ciphertexts.proto",
         "@secure_aggregation//willow/proto/shell:parameters.proto",
         "@secure_aggregation//willow/proto/willow:aggregation_config.proto",
+        "@secure_aggregation//willow/proto/willow:committee_selector.proto",
         "@secure_aggregation//willow/proto/willow:messages.proto",
         "@secure_aggregation//willow/proto/willow:reputable_decryptor.proto",
         "@secure_aggregation//willow/proto/zk:proofs.proto",

@@ -30,5 +30,12 @@ pub mod apps {
     }
 }
 
+#[allow(clippy::all)]
+pub mod secure_aggregation {
+    pub mod willow {
+        include!(concat!(env!("OUT_DIR"), "/secure_aggregation.willow.rs"));
+    }
+}
+
 pub mod actor;
 pub mod selector;
