@@ -123,11 +123,9 @@ http_archive(
 
 http_archive(
     name = "trusted_computations_platform",
-    integrity = "sha256-V5aswib2nEWMbwwdxLGKbbcu8estVD6EP2nOpE6pmc4=",
-    patch_args = ["-p1"],
-    patches = ["//third_party/trusted_computations_platform:build_rs_env.patch"],
-    strip_prefix = "trusted-computations-platform-68455f300e6191b5a0b9708f78a4663151e54e02",
-    url = "https://github.com/google-parfait/trusted-computations-platform/archive/68455f300e6191b5a0b9708f78a4663151e54e02.tar.gz",
+    integrity = "sha256-2RYuWrFadtYcD7JNIo86XSrKi6BHYsLPy8f7XQs4EhE=",
+    strip_prefix = "trusted-computations-platform-86fe0496fb7ede0a89c46d5b4fdc06a7d590b2c5",
+    url = "https://github.com/google-parfait/trusted-computations-platform/archive/86fe0496fb7ede0a89c46d5b4fdc06a7d590b2c5.tar.gz",
 )
 # go/keep-sorted end
 
