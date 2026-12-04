@@ -22,6 +22,7 @@
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/match.h"
+#include "absl/strings/str_cat.h"
 #include "containers/common/inference/batched_inference_engine.h"
 #include "containers/common/inference/batched_inference_test_utils.h"
 #include "containers/common/io/tabular/input.h"
@@ -52,6 +53,7 @@ using ::fcp::confidentialcompute::AssociatedMetadata;
 using ::fcp::confidentialcompute::BlobHeader;
 using ::fcp::confidentialcompute::CommitResponse;
 using ::fcp::confidentialcompute::InferenceConfiguration;
+using ::fcp::confidentialcompute::Prompt;
 using ::fcp::confidentialcompute::StreamInitializeRequest;
 using ::fcp::confidentialcompute::WriteFinishedResponse;
 using ::fcp::confidentialcompute::WriteRequest;
@@ -474,7 +476,7 @@ TEST_F(BatchedInferenceFnTest, OneTaskProducesZeroValuesForRow) {
 }
 
 TEST_F(BatchedInferenceFnTest, AllTasksProduceZeroValuesForRow) {
-  // 3 inference tasks, each using a different parser.
+  // 2 inference tasks, each using a different parser.
   InferenceConfiguration config = PARSE_TEXT_PROTO(R"pb(
     inference_task {
       column_config {
@@ -485,13 +487,6 @@ TEST_F(BatchedInferenceFnTest, AllTasksProduceZeroValuesForRow) {
         prompt_template: "delimiter {transcript}"
         parser: PARSER_DELIMITER
       }
-    }
-    inference_task {
-      column_config {
-        input_column_names: "transcript"
-        output_column_name: "auto_col"
-      }
-      prompt { prompt_template: "auto {transcript}" parser: PARSER_AUTO }
     }
     inference_task {
       column_config {
@@ -520,15 +515,13 @@ TEST_F(BatchedInferenceFnTest, AllTasksProduceZeroValuesForRow) {
   ASSERT_THAT(fn.value()->Write(write_request, input, mock_context).status(),
               IsOk());
 
-  // All three tasks produce 0 values:
+  // Both tasks produce 0 values:
   EXPECT_CALL(*mock_engine, DoBatchedInference(_))
       .WillOnce([](std::vector<std::string> prompts) {
         std::vector<absl::StatusOr<std::string>> results;
         for (const auto& p : prompts) {
-          if (p == "delimiter bark") results.push_back("");
-          // PARSER_AUTO appends system instructions, so use StartsWith.
-          else if (absl::StartsWith(p, "auto bark"))
-            results.push_back("{\"auto_col\": []}");
+          if (p == "delimiter bark")
+            results.push_back("");
           else if (p == "none bark")
             results.push_back("");
         }
@@ -536,10 +529,7 @@ TEST_F(BatchedInferenceFnTest, AllTasksProduceZeroValuesForRow) {
       });
 
   std::string expected = testing::GetCustomInferenceOutputCheckpointForTest(
-      {{"transcript", {"bark"}},
-       {"delimiter_col", {""}},
-       {"auto_col", {""}},
-       {"none_col", {""}}});
+      {{"transcript", {"bark"}}, {"delimiter_col", {""}}, {"none_col", {""}}});
   EXPECT_CALL(mock_context,
               EmitEncrypted(0, Field(&Session::KV::data, Eq(expected))))
       .WillOnce(Return(true));
@@ -657,13 +647,14 @@ TEST_F(BatchedInferenceFnTest, UnsetMaxPromptSizeUsesDefault) {
 }
 
 TEST_F(BatchedInferenceFnTest, InferenceHandlesParsingFailureGracefully) {
+  // An invalid regex makes output processing fail for every row.
   InferenceConfiguration config = PARSE_TEXT_PROTO(R"pb(
     inference_task {
       column_config {
         input_column_names: "transcript"
-        output_column_name: "auto_col"
+        output_column_name: "none_col"
       }
-      prompt { prompt_template: "auto {transcript}" parser: PARSER_AUTO }
+      prompt { prompt_template: "none {transcript}" regex: "(" }
     }
     runtime_config { max_prompt_size: 1000 max_batch_size: 10 }
   )pb");
@@ -689,18 +680,18 @@ TEST_F(BatchedInferenceFnTest, InferenceHandlesParsingFailureGracefully) {
       .WillOnce([](std::vector<std::string> prompts) {
         std::vector<absl::StatusOr<std::string>> results;
         for (const auto& p : prompts) {
-          if (absl::StartsWith(p, "auto bark")) {
-            results.push_back("```json\n{\"auto_col\": [\"bark_res\"]}\n```");
-          } else if (absl::StartsWith(p, "auto meow")) {
-            // Returns empty string, which fails PARSER_AUTO JSON parsing.
+          if (p == "none bark") {
+            results.push_back("bark_res");
+          } else if (p == "none meow") {
             results.push_back("");
           }
         }
         return results;
       });
 
+  // Rows whose output couldn't be processed are kept with empty values.
   std::string expected = testing::GetCustomInferenceOutputCheckpointForTest(
-      {{"transcript", {"bark", "meow"}}, {"auto_col", {"bark_res", ""}}});
+      {{"transcript", {"bark", "meow"}}, {"none_col", {"", ""}}});
   EXPECT_CALL(mock_context,
               EmitEncrypted(0, Field(&Session::KV::data, Eq(expected))))
       .WillOnce(Return(true));
@@ -715,7 +706,50 @@ TEST_F(BatchedInferenceFnTest, InferenceHandlesParsingFailureGracefully) {
   EXPECT_EQ(
       mock_context.GetCounters()
           ["BatchedInferenceContainer-inference-output-processing-failed"],
-      1);
+      2);
+}
+
+TEST_F(BatchedInferenceFnTest, UnsupportedParserFails) {
+  for (Prompt::Parser parser :
+       {Prompt::PARSER_AUTO, Prompt::PARSER_AUTO_PREFIX_EXPERIMENTAL}) {
+    InferenceConfiguration config = PARSE_TEXT_PROTO(R"pb(
+      inference_task {
+        column_config {
+          input_column_names: "transcript"
+          output_column_name: "out_col"
+        }
+        prompt { prompt_template: "topics of {transcript}" }
+      }
+      runtime_config { max_prompt_size: 1000 max_batch_size: 10 }
+    )pb");
+    config.mutable_inference_task(0)->mutable_prompt()->set_parser(parser);
+
+    auto mock_engine = std::make_shared<NiceMock<MockBatchedInferenceEngine>>();
+    auto factory = CreateBatchedInferenceFnFactory(mock_engine, config);
+    ASSERT_THAT(factory.status(), IsOk());
+    auto fn = factory.value()->CreateFn();
+    ASSERT_THAT(fn.status(), IsOk());
+    MockContext mock_context;
+
+    std::string input =
+        testing::GetPrivateInferenceInputCheckpointForTest({"bark"});
+    WriteRequest write_request;
+    write_request.mutable_first_request_metadata()
+        ->mutable_unencrypted()
+        ->set_blob_id("blob1");
+    *write_request.mutable_first_request_configuration() = Any();
+    ASSERT_THAT(fn.value()->Write(write_request, input, mock_context).status(),
+                IsOk());
+
+    // The prompt can't be built, so the model is never invoked.
+    EXPECT_CALL(*mock_engine, DoBatchedInference(_)).Times(0);
+
+    fcp::confidentialcompute::CommitRequest commit_request;
+    EXPECT_THAT(fn.value()->Commit(commit_request, mock_context).status(),
+                StatusIs(absl::StatusCode::kInvalidArgument,
+                         HasSubstr(absl::StrCat(Prompt::Parser_Name(parser),
+                                                " is no longer supported"))));
+  }
 }
 
 TEST_F(BatchedInferenceFnTest,

@@ -448,9 +448,9 @@ TEST_F(LocalBatchedInferenceIntegrationTest, DelimiterParsingExpandsRowsOnce) {
   EXPECT_THAT(Commit(), IsOk());
 }
 
-// PARSER_AUTO appends system instructions to the prompt and expects a JSON
-// reply. Both the appending and the JSON parse must happen exactly once.
-TEST_F(LocalBatchedInferenceIntegrationTest, AutoParsingHappensExactlyOnce) {
+// PARSER_AUTO is no longer supported: the commit fails before the model is
+// invoked.
+TEST_F(LocalBatchedInferenceIntegrationTest, AutoParserIsRejected) {
   InferenceConfiguration config = PARSE_TEXT_PROTO(R"pb(
     inference_task {
       column_config {
@@ -463,23 +463,12 @@ TEST_F(LocalBatchedInferenceIntegrationTest, AutoParsingHappensExactlyOnce) {
   )pb");
   SetUpFnWithRows(config, {"bark"});
 
-  std::vector<std::string> seen_prompts;
-  EXPECT_CALL(*mock_model_, GenerateBatch)
-      .WillOnce([&seen_prompts](absl::Span<const std::string> prompts) {
-        seen_prompts.assign(prompts.begin(), prompts.end());
-        return std::vector<absl::StatusOr<std::string>>{
-            R"({"topic": ["dogs", "pets"]})"};
-      });
-
-  ExpectEmitted(
-      {{"transcript", {"bark", "bark"}}, {"topic", {"dogs", "pets"}}});
-  EXPECT_THAT(Commit(), IsOk());
-
-  // The rendered template must be present once, with the system instructions
-  // PARSER_AUTO adds appended to it.
-  ASSERT_EQ(seen_prompts.size(), 1);
-  EXPECT_THAT(seen_prompts[0], HasSubstr("topics of bark"));
-  EXPECT_GT(seen_prompts[0].size(), std::string("topics of bark").size());
+  EXPECT_CALL(*mock_model_, GenerateBatch).Times(0);
+  EXPECT_CALL(mock_context_, EmitEncrypted(_, _)).Times(0);
+  EXPECT_CALL(mock_context_, EmitEncrypted(_, _, _)).Times(0);
+  EXPECT_THAT(Commit(),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("PARSER_AUTO is no longer supported")));
 }
 
 // A non-internal model failure is skippable: the affected row is blanked out
