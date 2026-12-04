@@ -1,0 +1,39 @@
+# Why this patch is needed:
+#   In protobuf 36.2, `_compile_cc` in `rust/bazel/aspects.bzl` passes
+#   `name = src.short_path` to `cc_common.compile` and
+#   `cc_common.create_linking_context_from_compilation_outputs`. When compiling
+#   thunks for `proto_library` targets in external Bzlmod sibling repos (such
+#   as `@@secure_aggregation+`), `src.short_path` starts with `../<repo>/...`,
+#   which Bazel rejects with `target names may not contain up-level references '..'`.
+#
+# What it does:
+#   Strips a leading `../` prefix via `src.short_path.removeprefix("../")` for
+#   the `name` passed to `cc_common.compile` and
+#   `cc_common.create_linking_context_from_compilation_outputs`.
+#
+# When it can be removed:
+#   Once upstream protobuf strips `../` (or avoids `src.short_path` with
+#   up-level references) in `rust/bazel/aspects.bzl`.
+diff --git a/rust/bazel/aspects.bzl b/rust/bazel/aspects.bzl
+--- a/rust/bazel/aspects.bzl
++++ b/rust/bazel/aspects.bzl
+@@ -225,17 +225,17 @@
+     cc_info = cc_common.merge_cc_infos(direct_cc_infos = cc_infos)
+ 
+     (compilation_context, compilation_outputs) = cc_common.compile(
+-        name = src.short_path,
++        name = src.short_path.removeprefix("../"),
+         actions = ctx.actions,
+         feature_configuration = feature_configuration,
+         cc_toolchain = cc_toolchain,
+         srcs = [src],
+         user_compile_flags = attr.copts if hasattr(attr, "copts") else [],
+         compilation_contexts = [cc_info.compilation_context],
+     )
+ 
+     (linking_context, _) = cc_common.create_linking_context_from_compilation_outputs(
+-        name = src.short_path,
++        name = src.short_path.removeprefix("../"),
+         actions = ctx.actions,
+         feature_configuration = feature_configuration,
+         cc_toolchain = cc_toolchain,

@@ -1,6 +1,24 @@
+# Why this patch is needed:
+#   1. rules_rust Cargo build scripts (for example `ring`) invoke `cc_wrapper.sh`
+#      from a `.runfiles` working directory where `external/<llvm_repo>` does
+#      not exist relative to `$PWD`.
+#   2. Our hermetic Debian sysroot includes libraries that LLVM binaries depend
+#      on (for example libxml2), so `LD_LIBRARY_PATH` must load host libraries
+#      like `libc.so.6` and `libstdc++` first and fall back to the sysroot for
+#      missing libraries.
+#
+# What it does:
+#   1. Rewrites `*lib/clang/*` arguments to resolve via `toolchain_path_prefix`.
+#   2. Detects `--sysroot=` and prepends the host system library directory and
+#      the sysroot library directory to `LD_LIBRARY_PATH` before invoking Clang.
+#
+# When it can be removed:
+#   Once upstream `toolchains_llvm` resolves `*lib/clang/*` relative to
+#   `toolchain_path_prefix` and handles sysroot `LD_LIBRARY_PATH` ordering.
+diff --git toolchain/cc_wrapper.sh.tpl toolchain/cc_wrapper.sh.tpl
 --- toolchain/cc_wrapper.sh.tpl
 +++ toolchain/cc_wrapper.sh.tpl
-@@ -113,4 +113,11 @@
+@@ -128,4 +128,11 @@
      printf "%s" "${parts[0]}=$(dirname_shim "$(dirname_shim "$(dirname_shim "${script_dir}")")")/${parts[1]}"
 +  elif [[ ${opt} == *lib/clang/* ]]; then
 +    # Rewrite relative `external/<llvm_repo>/lib/clang/...` paths (such as `-resource-dir` and
@@ -12,13 +30,13 @@
    else
      printf "%s" "${opt}"
    fi
-@@ -119,4 +126,5 @@
+@@ -134,4 +141,5 @@
  cmd=()
 +sysroot_path=""
  for ((i = 0; i <= $#; i++)); do
    if [[ ${!i} == @* && -r "${!i:1}" ]]; then
      # Create a new, sanitized file.
-@@ -129,4 +137,7 @@
+@@ -144,4 +152,7 @@
        )"
 +      if [[ "${opt}" == --sysroot=* ]]; then
 +        sysroot_path="${opt#--sysroot=}"
@@ -26,7 +44,7 @@
        parse_option "${opt}"
        echo "${opt}" >>"${tmpfile}"
      done <"${!i:1}"
-@@ -138,4 +149,7 @@
+@@ -153,4 +164,7 @@
      )"
 +    if [[ "${opt}" == --sysroot=* ]]; then
 +      sysroot_path="${opt#--sysroot=}"
@@ -34,7 +52,7 @@
      parse_option "${opt}"
      cmd+=("${opt}")
    fi
-@@ -143,4 +157,13 @@
+@@ -157,4 +171,13 @@
  done
  
 +if [[ -n "${sysroot_path}" ]]; then

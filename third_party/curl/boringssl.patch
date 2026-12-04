@@ -1,0 +1,26 @@
+# Why this patch is needed:
+#   BoringSSL added `ASN1_STRING_get_length` in 0.20261020.0 while keeping
+#   `OPENSSL_VERSION_NUMBER` below 0x40100000L. In curl 8.23.0,
+#   `lib/vtls/openssl.c` defines a static fallback `ASN1_STRING_get_length`
+#   whenever `OPENSSL_VERSION_NUMBER < 0x40100000L`, which conflicts with the
+#   non-static declaration in BoringSSL's `openssl/asn1.h`.
+#
+# What it does:
+#   Excludes BoringSSL (`!defined(OPENSSL_IS_BORINGSSL)`) from curl's static
+#   `ASN1_STRING_get_length` polyfill so it uses BoringSSL's declaration.
+#
+# When it can be removed:
+#   Once upstream curl gates the `ASN1_STRING_get_length` fallback with
+#   `!defined(OPENSSL_IS_BORINGSSL)` (or detects BoringSSL support).
+diff --git a/lib/vtls/openssl.c b/lib/vtls/openssl.c
+--- a/lib/vtls/openssl.c
++++ b/lib/vtls/openssl.c
+@@ -172,7 +172,7 @@
+ #endif
+ #define ossl_valsize_t numcert_t
+ 
+-#if OPENSSL_VERSION_NUMBER < 0x40100000L
++#if OPENSSL_VERSION_NUMBER < 0x40100000L && !defined(OPENSSL_IS_BORINGSSL)
+ static size_t ASN1_STRING_get_length(const ASN1_STRING *str)
+ {
+    const int length = ASN1_STRING_length(str);

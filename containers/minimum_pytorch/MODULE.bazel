@@ -21,23 +21,23 @@ module(
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
 # go/keep-sorted start
-bazel_dep(name = "aspect_rules_py", version = "1.3.1")
-bazel_dep(name = "bazel_skylib", version = "1.9.0")
+bazel_dep(name = "aspect_rules_py", version = "1.13.0")
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "confidential-federated-compute")
 bazel_dep(name = "federated-compute", repo_name = "federated_compute")
 bazel_dep(name = "oak")
 bazel_dep(name = "rules_distroless", version = "0.9.4")
-bazel_dep(name = "rules_oci", version = "2.2.7")
-bazel_dep(name = "rules_pkg", version = "1.2.0")
+bazel_dep(name = "rules_oci", version = "2.3.5")
+bazel_dep(name = "rules_pkg", version = "1.3.0")
 bazel_dep(name = "rules_python", version = "2.0.2")
-bazel_dep(name = "toolchains_llvm", version = "1.11.3")
+bazel_dep(name = "toolchains_llvm", version = "1.13.0")
 # go/keep-sorted end
 
 # Module overrides
 # go/keep-sorted start block=yes newline_separated=yes ignore_prefixes=archive_override,local_path_override,single_version_override
 single_version_override(
     module_name = "abseil-cpp",
-    version = "20260526.0",
+    version = "20260817.0",
 )
 
 local_path_override(
@@ -55,14 +55,15 @@ archive_override(
 
 archive_override(
     module_name = "oak",
-    integrity = "sha256-gMJtjEn/vbjOjrGs3COrqupoFAfb/Ssd/5w0VPJqQ3Y=",
-    strip_prefix = "oak-43eceac07aa93de3845c628173b2fca102f6a233",
-    urls = ["https://github.com/project-oak/oak/archive/43eceac07aa93de3845c628173b2fca102f6a233.tar.gz"],
+    integrity = "sha256-s3/5nb4prCrHvEX9EzkBUxr26CczDa3WmNiv656l178=",
+    strip_prefix = "oak-deb0d036a6cfe9036b9ee17418ff89f47c14d68d",
+    urls = ["https://github.com/project-oak/oak/archive/deb0d036a6cfe9036b9ee17418ff89f47c14d68d.tar.gz"],
 )
 
 single_version_override(
     module_name = "protobuf",
     patches = ["@@confidential-federated-compute+//third_party/protobuf:option_interpreter.patch"],
+    version = "33.6",
 )
 
 single_version_override(

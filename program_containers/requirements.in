@@ -16,6 +16,6 @@ numpy~=2.0
 orbax-checkpoint
 parameterized
 portpicker~=1.6
-protobuf==6.33.1
+protobuf==6.33.6
 pydantic
 scipy

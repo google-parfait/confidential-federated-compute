@@ -1,6 +1,35 @@
---- bazel/visibility.bzl
-+++ bazel/visibility.bzl
-@@ -7,4 +7,4 @@
+# Why this patch is needed:
+#   Upstream protobuf restricts visibility of `upb_clients` in
+#   `upb/bazel/visibility.bzl` (`["//..."]`) and `//rust:use_upb_kernel` in
+#   `rust/BUILD` (`["//:__subpackages__"]`), which blocks external Bzlmod
+#   consumers such as `@@secure_aggregation+` from evaluating
+#   `rust_proto_library` `select()` aliases and upb rules across module
+#   boundaries.
+#
+# What it does:
+#   Changes `upb_clients` in `upb/bazel/visibility.bzl` to `["public"]` and
+#   changes `//rust:use_upb_kernel` visibility in `rust/BUILD` to
+#   `["//visibility:public"]`.
+#
+# When it can be removed:
+#   Once upstream protobuf exposes `//rust:use_upb_kernel` and `upb_clients` to
+#   external Bzlmod consumers.
+diff --git a/rust/BUILD b/rust/BUILD
+--- a/rust/BUILD
++++ b/rust/BUILD
+@@ -343,7 +343,7 @@
+ config_setting(
+     name = "use_upb_kernel",
+     flag_values = {
+         ":rust_proto_library_kernel": "upb",
+     },
+-    visibility = ["//:__subpackages__"],
++    visibility = ["//visibility:public"],
+ )
+diff --git a/upb/bazel/visibility.bzl b/upb/bazel/visibility.bzl
+--- a/upb/bazel/visibility.bzl
++++ b/upb/bazel/visibility.bzl
+@@ -6,4 +6,4 @@
  # https://developers.google.com/open-source/licenses/bsd
  
  visibility("public")
