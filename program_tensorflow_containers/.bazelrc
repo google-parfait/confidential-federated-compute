@@ -9,7 +9,6 @@ common --define=with_xla_support=true
 common --per_file_copt=external/xla.*/@-O3,-g0,-DNDEBUG,-march=x86-64-v3
 common --per_file_copt=external/tensorflow.*/@-O3,-g0,-DNDEBUG,-march=x86-64-v3
 common --compilation_mode=opt
-common --strip=always
 common --copt=-O3
 common --copt=-march=x86-64-v3
 common --host_copt=-march=x86-64-v3

@@ -15,6 +15,7 @@
 load("@pybind11_bazel//:build_defs.bzl", "pybind_extension", "pybind_library")
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 load("@rules_rust//rust:defs.bzl", "rust_library")
+load("//program_executor_tee:linkopts.bzl", "PYBIND_LINKOPTS", "PYBIND_SYMBOLS", "STRIP_OPT_LINKOPTS")
 
 package(
     default_visibility = ["//program_executor_tee:__subpackages__"],
@@ -511,6 +512,8 @@ cc_library(
 pybind_extension(
     name = "fake_service_bindings_jax",
     srcs = ["fake_service_bindings_jax.cc"],
+    additional_linker_inputs = [PYBIND_SYMBOLS],
+    linkopts = PYBIND_LINKOPTS,
     deps = [
         ":fake_computation_delegation_service",
         ":fake_data_read_write_service",
@@ -542,6 +545,8 @@ pybind_extension(
     name = "value_conversion_test_bindings",
     testonly = True,
     srcs = ["value_conversion_test_bindings.cc"],
+    additional_linker_inputs = [PYBIND_SYMBOLS],
+    linkopts = PYBIND_LINKOPTS,
     deps = [
         ":value_conversion",
         "@federated_language//federated_language/proto:computation_cc_proto",
@@ -571,6 +576,8 @@ pybind_library(
 pybind_extension(
     name = "computation_runner_bindings_jax",
     srcs = ["computation_runner_bindings_jax.cc"],
+    additional_linker_inputs = [PYBIND_SYMBOLS],
+    linkopts = PYBIND_LINKOPTS + STRIP_OPT_LINKOPTS,
     visibility = ["//visibility:public"],
     deps = [
         ":computation_runner_bindings",
