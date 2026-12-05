@@ -49,6 +49,7 @@ using ::confidential_federated_compute::fns::WriteConfigurationMap;
 using ::fcp::confidentialcompute::BlobHeader;
 using ::fcp::confidentialcompute::BlobMetadata;
 using ::fcp::confidentialcompute::Embedding;
+using ::fcp::confidentialcompute::EncodeConfig;
 using ::fcp::confidentialcompute::ReadResponse;
 using ::fcp::confidentialcompute::
     SentenceTransformersContainerInitializeConfiguration;
@@ -71,6 +72,9 @@ class MockDelegate : public ModelDelegate {
   MOCK_METHOD(absl::StatusOr<std::vector<std::vector<float>>>,
               GenerateEmbeddings,
               (const std::vector<std::string>&, std::optional<std::string>),
+              (override));
+  MOCK_METHOD(absl::StatusOr<std::vector<std::vector<float>>>,
+              GenerateAudioEmbeddings, (const std::vector<std::string>&),
               (override));
 };
 
@@ -343,6 +347,78 @@ TEST_F(EmbeddingMapFnTest, EmitFailed) {
   CHECK_OK(checkpoint);
   EXPECT_THAT(fn->Write(request, *checkpoint, context_),
               StatusIs(absl::StatusCode::kInvalidArgument));
+}
+
+TEST_F(EmbeddingMapFnTest, AudioInputsAreEmbeddedAsAudio) {
+  SentenceTransformersContainerInitializeConfiguration config;
+  init_config_.UnpackTo(&config);
+  config.mutable_encode_config()->set_input_modality(EncodeConfig::AUDIO);
+  init_config_.PackFrom(config);
+  auto fn = InitializeFn();
+
+  // Audio files aren't valid UTF-8.
+  std::string input("OggS\x00\xff\xfe", 7);
+  std::vector<std::vector<float>> output{{0.43, 5.46, 0.23}};
+  EXPECT_CALL(*delegate_raw_ptr_, GenerateAudioEmbeddings(ElementsAre(input)))
+      .WillOnce(Return(output));
+  EXPECT_CALL(*delegate_raw_ptr_, GenerateEmbeddings(_, _)).Times(0);
+  Session::KV emitted_kv;
+  EXPECT_CALL(context_, EmitEncrypted(0, _, _))
+      .WillOnce(DoAll(SaveArg<1>(&emitted_kv), Return(true)));
+
+  WriteRequest request;
+  BlobHeader header;
+  header.set_blob_id(kBlobId);
+  header.set_key_id(kKeyId);
+  *request.mutable_first_request_metadata() = CreateBlobMetadata(header);
+
+  auto checkpoint = CreateInputCheckpoint({input});
+  CHECK_OK(checkpoint);
+  EXPECT_THAT(fn->Write(request, *checkpoint, context_), IsOk());
+
+  auto expected_checkpoint = CreateOutputCheckpoint(output);
+  CHECK_OK(expected_checkpoint);
+  EXPECT_THAT(emitted_kv.data, *expected_checkpoint);
+}
+
+TEST_F(EmbeddingMapFnTest, UnsupportedInputModality) {
+  std::string temp_dir = std::string(temp_dir_);
+  EmbeddingFnFactoryProvider provider =
+      CreateEmbeddingFnFactoryProvider(factory_, temp_dir);
+
+  SentenceTransformersContainerInitializeConfiguration config;
+  init_config_.UnpackTo(&config);
+  config.mutable_encode_config()->set_input_modality(
+      static_cast<EncodeConfig::InputModality>(100));
+  init_config_.PackFrom(config);
+  EXPECT_THAT(provider(init_config_, Any(), write_configuration_map_),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+}
+
+TEST_F(EmbeddingMapFnTest, AudioInputsIgnorePrompt) {
+  SentenceTransformersContainerInitializeConfiguration config;
+  init_config_.UnpackTo(&config);
+  config.mutable_encode_config()->set_input_modality(EncodeConfig::AUDIO);
+  config.mutable_encode_config()->set_prompt("task: clustering | query: ");
+  init_config_.PackFrom(config);
+  auto fn = InitializeFn();
+
+  std::string input("OggS\x00\xff\xfe", 7);
+  std::vector<std::vector<float>> output{{0.43, 5.46, 0.23}};
+  EXPECT_CALL(*delegate_raw_ptr_, GenerateAudioEmbeddings(ElementsAre(input)))
+      .WillOnce(Return(output));
+  EXPECT_CALL(*delegate_raw_ptr_, GenerateEmbeddings(_, _)).Times(0);
+  EXPECT_CALL(context_, EmitEncrypted(0, _, _)).WillOnce(Return(true));
+
+  WriteRequest request;
+  BlobHeader header;
+  header.set_blob_id(kBlobId);
+  header.set_key_id(kKeyId);
+  *request.mutable_first_request_metadata() = CreateBlobMetadata(header);
+
+  auto checkpoint = CreateInputCheckpoint({input});
+  CHECK_OK(checkpoint);
+  EXPECT_THAT(fn->Write(request, *checkpoint, context_), IsOk());
 }
 
 }  // namespace

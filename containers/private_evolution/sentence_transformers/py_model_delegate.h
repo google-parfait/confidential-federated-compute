@@ -35,6 +35,8 @@ class PyModelDelegate : public ModelDelegate {
   absl::StatusOr<std::vector<std::vector<float>>> GenerateEmbeddings(
       const std::vector<std::string>& inputs,
       std::optional<std::string> prompt) override;
+  absl::StatusOr<std::vector<std::vector<float>>> GenerateAudioEmbeddings(
+      const std::vector<std::string>& audio_bytes) override;
 };
 
 // Factory class for creating ModelDelegate.
