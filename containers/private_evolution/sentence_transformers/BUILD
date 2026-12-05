@@ -57,6 +57,8 @@ py_library(
         # Needed by the processors of multimodal models (e.g. EmbeddingGemma 2).
         requirement("pillow"),
         requirement("sentence-transformers"),
+        # Decodes audio inputs.
+        requirement("soundfile"),
         requirement("torchvision"),
     ],
 )

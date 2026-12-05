@@ -36,6 +36,11 @@ class ModelDelegate {
   virtual absl::StatusOr<std::vector<std::vector<float>>> GenerateEmbeddings(
       const std::vector<std::string>& inputs,
       std::optional<std::string> prompt) = 0;
+  // Generates one embedding per audio clip. Each element of `audio_bytes` is
+  // the raw bytes of one 16 kHz audio file in a format supported by soundfile
+  // (e.g. Ogg/Opus, WAV, FLAC, MP3).
+  virtual absl::StatusOr<std::vector<std::vector<float>>>
+  GenerateAudioEmbeddings(const std::vector<std::string>& audio_bytes) = 0;
 };
 
 // Factory class for creating ModelDelegate.

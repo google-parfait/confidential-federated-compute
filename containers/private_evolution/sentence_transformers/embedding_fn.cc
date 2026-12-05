@@ -42,6 +42,7 @@ using ::confidential_federated_compute::fns::DoFn;
 using ::confidential_federated_compute::fns::Fn;
 using ::confidential_federated_compute::fns::FnFactory;
 using ::confidential_federated_compute::fns::WriteConfigurationMap;
+using ::fcp::confidentialcompute::EncodeConfig;
 using ::fcp::confidentialcompute::
     SentenceTransformersContainerInitializeConfiguration;
 using ::google::protobuf::Any;
@@ -57,6 +58,7 @@ class EmbeddingFn final : public DoFn {
  public:
   EmbeddingFn(absl::string_view model_artifact_path,
               std::optional<std::string> prompt,
+              EncodeConfig::InputModality input_modality,
               std::unique_ptr<ModelDelegate> model_delegate);
 
   // Initialize embedding model, and initialize python runtime when needed.
@@ -69,24 +71,28 @@ class EmbeddingFn final : public DoFn {
   absl::Status Do(KV input, DoContext& context) override;
 
  private:
-  // Generate embeddings for a given batch of input sequences.
+  // Generate embeddings for a given batch of inputs.
   // Input: a FederatedComputeCheckpoint with a string tensor, the name of the
-  // tensor is kDataTensorName, the values inside the tensor are utf-8 encoded
-  // string. Output: a FederatedComputeCheckpoint with a 2D float tensor, the
+  // tensor is kDataTensorName. For text, the values inside the tensor are utf-8
+  // encoded strings. For audio, each value is the bytes of one 16 kHz audio
+  // file. Output: a FederatedComputeCheckpoint with a 2D float tensor, the
   // name of the tensor is kDataTensorName. First dimension of the tensor is the
   // batch dimension. The second dimension is the embedding dimension.
   absl::StatusOr<std::string> Process(std::string unencrypted_data);
 
   std::string model_artifact_path_;
   std::optional<std::string> prompt_;
+  EncodeConfig::InputModality input_modality_;
   std::unique_ptr<ModelDelegate> delegate_;
 };
 
 EmbeddingFn::EmbeddingFn(absl::string_view model_artifact_path,
                          std::optional<std::string> prompt,
+                         EncodeConfig::InputModality input_modality,
                          std::unique_ptr<ModelDelegate> model_delegate) {
   model_artifact_path_ = std::string(model_artifact_path);
   prompt_ = prompt;
+  input_modality_ = input_modality;
   delegate_ = std::move(model_delegate);
 };
 
@@ -130,7 +136,9 @@ absl::StatusOr<std::string> EmbeddingFn::Process(std::string unencrypted_data) {
   LOG(INFO) << "Generating embedding";
   ABSL_ASSIGN_OR_RETURN(
       std::vector<std::vector<float>> embeddings,
-      delegate_->GenerateEmbeddings(tensor.ToStringVector(), prompt_));
+      input_modality_ == EncodeConfig::AUDIO
+          ? delegate_->GenerateAudioEmbeddings(tensor.ToStringVector())
+          : delegate_->GenerateEmbeddings(tensor.ToStringVector(), prompt_));
 
   ABSL_ASSIGN_OR_RETURN(auto t, CreateEmbeddingTensor(std::move(embeddings)));
   FederatedComputeCheckpointBuilderFactory builder_factory;
@@ -147,19 +155,23 @@ class EmbeddingFnFactory
  public:
   explicit EmbeddingFnFactory(absl::string_view model_artifacts_path,
                               std::optional<std::string> prompt,
+                              EncodeConfig::InputModality input_modality,
                               ModelDelegateFactory& delegate_factory)
       : model_artifacts_path_(std::string(model_artifacts_path)),
         prompt_(prompt),
+        input_modality_(input_modality),
         delegate_factory_(delegate_factory) {}
 
   absl::StatusOr<std::unique_ptr<fns::Fn>> CreateFn() const override {
     return std::make_unique<EmbeddingFn>(model_artifacts_path_, prompt_,
+                                         input_modality_,
                                          delegate_factory_.Create());
   }
 
  private:
   std::string model_artifacts_path_;
   std::optional<std::string> prompt_;
+  EncodeConfig::InputModality input_modality_;
   ModelDelegateFactory& delegate_factory_;
 };
 
@@ -177,6 +189,15 @@ EmbeddingFnFactoryProvider CreateEmbeddingFnFactoryProvider(
           "Configuration cannot be unpacked into "
           "SentenceTransformerContainerInitializeConfiguration");
     }
+    EncodeConfig::InputModality input_modality =
+        config.encode_config().input_modality();
+    if (input_modality == EncodeConfig::INPUT_MODALITY_UNSPECIFIED) {
+      input_modality = EncodeConfig::TEXT;
+    }
+    if (input_modality != EncodeConfig::TEXT &&
+        input_modality != EncodeConfig::AUDIO) {
+      return absl::InvalidArgumentError("Unsupported input modality.");
+    }
     if (!write_configuration_map.contains(
             config.model_artifacts_configuration_id())) {
       return absl::InvalidArgumentError(
@@ -190,10 +211,15 @@ EmbeddingFnFactoryProvider CreateEmbeddingFnFactoryProvider(
     std::optional<std::string> prompt;
     if (config.has_encode_config() &&
         !config.encode_config().prompt().empty()) {
-      prompt = config.encode_config().prompt();
+      if (input_modality == EncodeConfig::AUDIO) {
+        LOG(WARNING)
+            << "Ignoring prompt because prompts are not used for audio inputs.";
+      } else {
+        prompt = config.encode_config().prompt();
+      }
     }
-    return std::make_unique<EmbeddingFnFactory>(model_artifacts_path, prompt,
-                                                delegate_factory);
+    return std::make_unique<EmbeddingFnFactory>(
+        model_artifacts_path, prompt, input_modality, delegate_factory);
   };
 }
 

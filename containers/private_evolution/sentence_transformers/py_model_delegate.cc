@@ -102,4 +102,30 @@ PyModelDelegate::GenerateEmbeddings(const std::vector<std::string>& inputs,
   }
 }
 
+absl::StatusOr<std::vector<std::vector<float>>>
+PyModelDelegate::GenerateAudioEmbeddings(
+    const std::vector<std::string>& audio_bytes) {
+  pybind11::gil_scoped_acquire acquire;
+  LOG(INFO) << "GIL acquired, generate audio embedding";
+  try {
+    pybind11::module_ generate_embedding_lib =
+        pybind11::module_::import("generate_embedding");
+    // Pass the raw audio bytes as Python bytes. pybind11 converts std::string
+    // to str, which fails for data that isn't UTF-8.
+    pybind11::list audio_bytes_py;
+    for (const std::string& audio : audio_bytes) {
+      audio_bytes_py.append(pybind11::bytes(audio));
+    }
+    pybind11::object embedding_py =
+        generate_embedding_lib.attr("encode_audio")(audio_bytes_py);
+    auto result = embedding_py.cast<std::vector<std::vector<float>>>();
+    LOG(INFO) << "Audio embedding generated.";
+    return result;
+  } catch (pybind11::error_already_set& e) {
+    std::string error_msg = e.what();
+    LOG(ERROR) << "Generate audio embedding failed." << error_msg;
+    return absl::InvalidArgumentError(error_msg);
+  }
+}
+
 }  // namespace confidential_federated_compute::sentence_transformers
