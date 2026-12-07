@@ -14,8 +14,12 @@
 #include "containers/session.h"
 
 #include <filesystem>
+#include <string>
 
 #include "absl/log/log.h"
+#include "absl/strings/escaping.h"
+#include "absl/strings/string_view.h"
+#include "containers/common/utf8_utils.h"
 #include "fcp/base/status_converters.h"
 #include "fcp/protos/confidentialcompute/confidential_transform.pb.h"
 #include "grpcpp/support/status.h"
@@ -35,15 +39,42 @@ using ::fcp::confidentialcompute::SessionResponse;
 using ::fcp::confidentialcompute::WriteFinishedResponse;
 using ::fcp::confidentialcompute::WriteRequest;
 
+namespace {
+
+// Returns `message` unchanged if it is valid UTF-8, and a C-style hex-escaped
+// version of it otherwise.
+//
+// `google.rpc.Status.message` is a proto3 `string` field, so it must contain
+// valid UTF-8. Error messages may embed arbitrary bytes (for example, from
+// malformed inputs), and an invalid message would cause the entire response to
+// fail to parse on the receiving end, which terminates the session instead of
+// reporting the error.
+std::string SanitizeStatusMessage(absl::string_view message) {
+  if (IsValidUtf8(message)) {
+    return std::string(message);
+  }
+  return absl::CHexEscape(message);
+}
+
+// Converts `status` to a `google.rpc.Status` with a valid UTF-8 message.
+google::rpc::Status ToRpcStatus(absl::Status status) {
+  grpc::Status grpc_status = ToGrpcStatus(std::move(status));
+  google::rpc::Status rpc_status;
+  rpc_status.set_code(grpc_status.error_code());
+  rpc_status.set_message(SanitizeStatusMessage(grpc_status.error_message()));
+  return rpc_status;
+}
+
+}  // namespace
+
 WriteFinishedResponse ToWriteFinishedResponse(absl::Status status,
                                               long committed_size_bytes) {
-  if (!status.ok()) {
-    LOG(ERROR) << "Write failed with error: " << status.message();
+  google::rpc::Status rpc_status = ToRpcStatus(std::move(status));
+  if (rpc_status.code() != grpc::StatusCode::OK) {
+    LOG(ERROR) << "Write failed with error: " << rpc_status.message();
   }
-  grpc::Status grpc_status = ToGrpcStatus(std::move(status));
   WriteFinishedResponse response;
-  response.mutable_status()->set_code(grpc_status.error_code());
-  response.mutable_status()->set_message(grpc_status.error_message());
+  *response.mutable_status() = std::move(rpc_status);
   response.set_committed_size_bytes(committed_size_bytes);
   return response;
 }
@@ -58,17 +89,12 @@ SessionResponse ToSessionWriteFinishedResponse(absl::Status status,
 
 CommitResponse ToCommitResponse(absl::Status status, int num_inputs_committed,
                                 std::vector<absl::Status> ignored_errors) {
-  grpc::Status grpc_status = ToGrpcStatus(std::move(status));
   CommitResponse response;
-  response.mutable_status()->set_code(grpc_status.error_code());
-  response.mutable_status()->set_message(grpc_status.error_message());
+  *response.mutable_status() = ToRpcStatus(std::move(status));
   response.mutable_stats()->set_num_inputs_committed(num_inputs_committed);
   for (absl::Status& ignored_error : ignored_errors) {
-    grpc::Status grpc_ignored_error = ToGrpcStatus(std::move(ignored_error));
-    auto* ignored_status = response.mutable_stats()->add_ignored_errors();
-
-    ignored_status->set_code(grpc_ignored_error.error_code());
-    ignored_status->set_message(grpc_ignored_error.error_message());
+    *response.mutable_stats()->add_ignored_errors() =
+        ToRpcStatus(std::move(ignored_error));
   }
   return response;
 }
