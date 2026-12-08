@@ -26,6 +26,7 @@
 #include "absl/strings/cord.h"
 #include "absl/strings/str_cat.h"
 #include "absl/synchronization/notification.h"
+#include "containers/common/io/any_bundle.h"
 #include "containers/crypto.h"
 #include "containers/crypto_test_utils.h"
 #include "fcp/base/digest.h"
@@ -33,6 +34,7 @@
 #include "fcp/confidentialcompute/cose.h"
 #include "fcp/protos/confidentialcompute/blob_header.pb.h"
 #include "fcp/protos/confidentialcompute/confidential_transform.pb.h"
+#include "fcp/protos/confidentialcompute/construct_user_session.pb.h"
 #include "fcp/protos/confidentialcompute/data_read_write.grpc.pb.h"
 #include "fcp/protos/confidentialcompute/data_read_write.pb.h"
 #include "gmock/gmock.h"
@@ -52,8 +54,12 @@ using ::confidential_federated_compute::crypto_test_utils::MockSigningKeyHandle;
 using ::fcp::confidential_compute::EncryptMessageResult;
 using ::fcp::confidential_compute::MessageEncryptor;
 using ::fcp::confidential_compute::OkpKey;
+using ::fcp::confidentialcompute::AssociatedMetadata;
 using ::fcp::confidentialcompute::BlobHeader;
 using ::fcp::confidentialcompute::BlobMetadata;
+using ::fcp::confidentialcompute::PrivacyIdMetadata;
+using ::fcp::confidentialcompute::ProtectedMetadata;
+using ::fcp::confidentialcompute::SessionTimeWindowMetadata;
 using ::fcp::confidentialcompute::outgoing::DataReadWrite;
 using ::fcp::confidentialcompute::outgoing::ReadRequest;
 using ::fcp::confidentialcompute::outgoing::ReadResponse;
@@ -140,6 +146,61 @@ TEST_F(FakeDataReadWriteServiceTest, ReadRequestSuccessForEncryptedMessage) {
       message);
 
   // Check that the DataReadWrite service logged the blob_id.
+  std::vector<std::string> requested_ids =
+      fake_data_read_write_service_->GetReadRequestIds();
+  ASSERT_EQ(requested_ids.size(), 1);
+  EXPECT_EQ(requested_ids[0], blob_id);
+}
+
+TEST_F(FakeDataReadWriteServiceTest, ReadRequestSuccessForEncryptedSession) {
+  std::string blob_id = "session_blob_id";
+  std::string checkpoint = "checkpoint_bytes";
+  CHECK_OK(fake_data_read_write_service_->StoreEncryptedSessionForKms(
+      blob_id, "user_1", /*window_start_seconds=*/86400,
+      /*window_end_seconds=*/172800, checkpoint));
+  // Storing a duplicate blob_id should fail.
+  EXPECT_EQ(fake_data_read_write_service_
+                ->StoreEncryptedSessionForKms(blob_id, "user_1", 86400, 172800,
+                                              checkpoint)
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+
+  ReadRequest read_request;
+  read_request.set_blob_id(blob_id);
+  ClientContext client_context;
+  std::unique_ptr<ClientReader<ReadResponse>> reader(
+      stub_->Read(&client_context, read_request));
+
+  ReadResponse read_response;
+  ASSERT_TRUE(reader->Read(&read_response));
+  ASSERT_TRUE(read_response.has_first_response_metadata());
+
+  AssociatedMetadata associated_metadata;
+  ASSERT_TRUE(read_response.first_response_metadata()
+                  .hpke_plus_aead_data()
+                  .kms_symmetric_key_associated_data()
+                  .associated_metadata()
+                  .UnpackTo(&associated_metadata));
+  ASSERT_EQ(associated_metadata.metadata_size(), 1);
+  SessionTimeWindowMetadata time_window;
+  ASSERT_TRUE(associated_metadata.metadata(0).UnpackTo(&time_window));
+  EXPECT_EQ(time_window.session_window_start().seconds(), 86400);
+  EXPECT_EQ(time_window.session_window_end().seconds(), 172800);
+
+  absl::Cord read_response_data = read_response.data();
+  absl::StatusOr<std::string> decrypted = input_blob_decryptor_->DecryptBlob(
+      read_response.first_response_metadata(), read_response_data.Flatten(),
+      read_response.first_response_metadata().hpke_plus_aead_data().key_id());
+  ASSERT_TRUE(decrypted.ok()) << decrypted.status();
+
+  ProtectedMetadata protected_metadata;
+  ASSERT_TRUE(UnbundleAny(protected_metadata, *decrypted));
+  ASSERT_EQ(protected_metadata.metadata_size(), 1);
+  PrivacyIdMetadata privacy_id;
+  ASSERT_TRUE(protected_metadata.metadata(0).UnpackTo(&privacy_id));
+  EXPECT_EQ(privacy_id.privacy_id(), "user_1");
+  EXPECT_EQ(*decrypted, checkpoint);
+
   std::vector<std::string> requested_ids =
       fake_data_read_write_service_->GetReadRequestIds();
   ASSERT_EQ(requested_ids.size(), 1);

@@ -28,6 +28,7 @@
 #include "fcp/base/random_token.h"
 #include "fcp/protos/confidentialcompute/data_read_write.grpc.pb.h"
 #include "fcp/protos/confidentialcompute/data_read_write.pb.h"
+#include "program_executor_tee/privacy_units.h"
 #include "program_executor_tee/private_state.h"
 #include "tensorflow_federated/cc/core/impl/aggregation/core/tensor.h"
 #include "tensorflow_federated/cc/core/impl/aggregation/core/tensor.pb.h"
@@ -56,10 +57,12 @@ class DataParser {
              std::string kms_public_key, std::string invocation_id,
              PrivateState* private_state = nullptr,
              std::shared_ptr<oak::crypto::SigningKeyHandle> signing_key_handle =
-                 nullptr);
+                 nullptr,
+             const PrivacyUnits* privacy_units = nullptr);
 
   // Retrieves the TensorProto that is described by the provided blob id and
-  // FcCheckpoint key.
+  // FcCheckpoint key. For programs over sessionized data, the blob id is the
+  // serialized PrivacyUnitInput of one of the run's privacy units.
   absl::StatusOr<tensorflow_federated::aggregation::TensorProto>
   ResolveBlobIdToTensor(std::string blob_id, std::string key);
 
@@ -92,6 +95,8 @@ class DataParser {
 
   std::string kms_public_key_;
   std::string invocation_id_;
+  // The run's privacy units, for programs over sessionized data. Not owned.
+  const PrivacyUnits* privacy_units_;
 
   std::vector<std::string> reencryption_keys_;
   // Serializes the operations that read or advance `private_state_`. It is held

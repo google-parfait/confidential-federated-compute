@@ -24,15 +24,16 @@
 #include "absl/strings/escaping.h"
 #include "absl/strings/str_format.h"
 #include "cc/crypto/signing_key.h"
+#include "containers/common/io/any_bundle.h"
 #include "containers/crypto.h"
 #include "fcp/base/digest.h"
 #include "fcp/base/status_converters.h"
 #include "fcp/protos/confidentialcompute/blob_header.pb.h"
 #include "fcp/protos/confidentialcompute/confidential_transform.pb.h"
-#include "google/protobuf/any.pb.h"
 #include "grpcpp/channel.h"
 #include "grpcpp/client_context.h"
 #include "grpcpp/create_channel.h"
+#include "program_executor_tee/privacy_units.h"
 #include "program_executor_tee/private_state.h"
 #include "program_executor_tee/program_context/cc/kms_helper.h"
 #include "tensorflow_federated/cc/core/impl/aggregation/core/tensor.h"
@@ -42,8 +43,10 @@
 namespace confidential_federated_compute::program_executor_tee {
 
 using ::confidential_federated_compute::Decryptor;
+using ::fcp::confidentialcompute::AssociatedMetadata;
 using ::fcp::confidentialcompute::BlobHeader;
 using ::fcp::confidentialcompute::BlobMetadata;
+using ::fcp::confidentialcompute::ProtectedMetadata;
 using ::fcp::confidentialcompute::outgoing::IntermediateResult;
 using ::fcp::confidentialcompute::outgoing::ReadRequest;
 using ::fcp::confidentialcompute::outgoing::ReadResponse;
@@ -60,7 +63,20 @@ namespace {
 
 absl::StatusOr<std::unique_ptr<CheckpointParser>> GetCheckpointParser(
     fcp::confidentialcompute::outgoing::DataReadWrite::StubInterface* stub,
-    Decryptor* blob_decryptor, std::string blob_id) {
+    Decryptor* blob_decryptor, const PrivacyUnits* privacy_units,
+    std::string blob_id) {
+  const PrivacyUnit* privacy_unit = nullptr;
+  // TODO: b/595357276 - Require privacy_units once all programs use sessionized
+  // inputs.
+  if (privacy_units != nullptr) {
+    auto it = privacy_units->find(blob_id);
+    if (it == privacy_units->end()) {
+      return absl::InvalidArgumentError(
+          "The requested blob is not one of the run's privacy units.");
+    }
+    privacy_unit = &it->second;
+  }
+
   ReadRequest read_request;
   read_request.set_blob_id(blob_id);
 
@@ -82,7 +98,39 @@ absl::StatusOr<std::unique_ptr<CheckpointParser>> GetCheckpointParser(
   ABSL_RETURN_IF_ERROR(fcp::base::FromGrpcStatus(reader->Finish()));
 
   absl::Cord checkpoint_cord;
-  if (combined_read_response.first_response_metadata().has_unencrypted()) {
+  // TODO: b/595357276 - Remove the non-sessionized `else if` / `else` branches
+  // once all programs use sessionized inputs.
+  if (privacy_unit != nullptr) {
+    const BlobMetadata& metadata =
+        combined_read_response.first_response_metadata();
+    if (!metadata.has_hpke_plus_aead_data()) {
+      return absl::InvalidArgumentError(
+          "Blobs of programs over sessionized data must be encrypted.");
+    }
+    ABSL_ASSIGN_OR_RETURN(
+        std::string decrypted_data,
+        blob_decryptor->DecryptBlob(metadata, combined_data.Flatten(),
+                                    metadata.hpke_plus_aead_data().key_id()));
+    AssociatedMetadata associated_metadata;
+    if (!associated_metadata.ParseFromString(
+            metadata.hpke_plus_aead_data()
+                .kms_symmetric_key_associated_data()
+                .associated_metadata()
+                .value())) {
+      return absl::InvalidArgumentError(
+          "Failed to parse the authenticated associated metadata of the "
+          "requested blob.");
+    }
+    ProtectedMetadata protected_metadata;
+    if (!UnbundleAny(protected_metadata, decrypted_data)) {
+      return absl::InvalidArgumentError(
+          "Failed to unbundle the protected metadata of the requested blob.");
+    }
+    ABSL_RETURN_IF_ERROR(CheckPrivacyUnitBlob(
+        *privacy_unit, associated_metadata, protected_metadata));
+    checkpoint_cord = absl::Cord(std::move(decrypted_data));
+  } else if (combined_read_response.first_response_metadata()
+                 .has_unencrypted()) {
     checkpoint_cord = combined_data;
   } else {
     const BlobMetadata& metadata =
@@ -126,8 +174,10 @@ DataParser::DataParser(
     std::string outgoing_server_address,
     std::vector<std::string> reencryption_keys, std::string kms_public_key,
     std::string invocation_id, PrivateState* private_state,
-    std::shared_ptr<oak::crypto::SigningKeyHandle> signing_key_handle)
+    std::shared_ptr<oak::crypto::SigningKeyHandle> signing_key_handle,
+    const PrivacyUnits* privacy_units)
     : blob_decryptor_(blob_decryptor),
+      privacy_units_(privacy_units),
       private_state_(private_state),
       signing_key_handle_(signing_key_handle) {
   absl::Base64Unescape(kms_public_key, &kms_public_key_);
@@ -150,9 +200,9 @@ DataParser::DataParser(
 
 absl::StatusOr<TensorProto> DataParser::ResolveBlobIdToTensor(
     std::string blob_id, std::string key) {
-  ABSL_ASSIGN_OR_RETURN(
-      std::unique_ptr<CheckpointParser> parser,
-      GetCheckpointParser(stub_.get(), blob_decryptor_, blob_id));
+  ABSL_ASSIGN_OR_RETURN(std::unique_ptr<CheckpointParser> parser,
+                        GetCheckpointParser(stub_.get(), blob_decryptor_,
+                                            privacy_units_, blob_id));
   ABSL_ASSIGN_OR_RETURN(Tensor agg_tensor, parser->GetTensor(key));
   return agg_tensor.ToProto();
 }
@@ -160,9 +210,9 @@ absl::StatusOr<TensorProto> DataParser::ResolveBlobIdToTensor(
 absl::StatusOr<
     absl::flat_hash_map<std::string, tensorflow_federated::aggregation::Tensor>>
 DataParser::ResolveBlobIdToDict(std::string blob_id) {
-  ABSL_ASSIGN_OR_RETURN(
-      std::unique_ptr<CheckpointParser> parser,
-      GetCheckpointParser(stub_.get(), blob_decryptor_, blob_id));
+  ABSL_ASSIGN_OR_RETURN(std::unique_ptr<CheckpointParser> parser,
+                        GetCheckpointParser(stub_.get(), blob_decryptor_,
+                                            privacy_units_, blob_id));
   return parser->LoadAllTensors();
 }
 

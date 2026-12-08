@@ -25,10 +25,12 @@
 #include "absl/strings/cord.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
+#include "containers/common/io/any_bundle.h"
 #include "containers/crypto_test_utils.h"
 #include "fcp/confidentialcompute/cose.h"
 #include "fcp/protos/confidentialcompute/blob_header.pb.h"
 #include "fcp/protos/confidentialcompute/confidential_transform.pb.h"
+#include "fcp/protos/confidentialcompute/construct_user_session.pb.h"
 #include "fcp/protos/confidentialcompute/data_read_write.pb.h"
 #include "gmock/gmock.h"
 #include "google/protobuf/any.pb.h"
@@ -234,6 +236,60 @@ absl::Status FakeDataReadWriteService::StoreEncryptedMessageForKms(
   *encryption_metadata->mutable_kms_symmetric_key_associated_data()
        ->mutable_associated_metadata() = std::move(associated_metadata_any);
   encryption_metadata->set_key_id(header.key_id());
+
+  ReadResponse response;
+  *response.mutable_first_response_metadata() = std::move(metadata);
+  response.set_data(std::move(encrypt_result.ciphertext));
+  response.set_finish_read(true);
+
+  id_to_read_response_[std::string(blob_id)] = std::move(response);
+  return absl::OkStatus();
+}
+
+absl::Status FakeDataReadWriteService::StoreEncryptedSessionForKms(
+    absl::string_view blob_id, absl::string_view privacy_id,
+    int64_t window_start_seconds, int64_t window_end_seconds,
+    absl::string_view checkpoint) {
+  absl::MutexLock lock(mutex_);
+  if (id_to_read_response_.find(std::string(blob_id)) !=
+      id_to_read_response_.end()) {
+    return absl::InvalidArgumentError("Message already stored for blob id.");
+  }
+
+  fcp::confidentialcompute::SessionTimeWindowMetadata time_window;
+  time_window.mutable_session_window_start()->set_seconds(window_start_seconds);
+  time_window.mutable_session_window_end()->set_seconds(window_end_seconds);
+  fcp::confidentialcompute::AssociatedMetadata associated_metadata;
+  associated_metadata.add_metadata()->PackFrom(time_window);
+  google::protobuf::Any associated_metadata_any;
+  associated_metadata_any.PackFrom(associated_metadata);
+
+  fcp::confidentialcompute::PrivacyIdMetadata privacy_id_metadata;
+  privacy_id_metadata.set_privacy_id(std::string(privacy_id));
+  fcp::confidentialcompute::ProtectedMetadata protected_metadata;
+  protected_metadata.add_metadata()->PackFrom(privacy_id_metadata);
+  std::string data = std::string(confidential_federated_compute::BundleAny(
+      protected_metadata, absl::Cord(checkpoint)));
+
+  MessageEncryptor encryptor;
+  ABSL_ASSIGN_OR_RETURN(
+      EncryptMessageResult encrypt_result,
+      encryptor.Encrypt(data, input_public_private_key_pair_.first,
+                        associated_metadata_any.value()));
+
+  BlobMetadata metadata;
+  metadata.set_compression_type(BlobMetadata::COMPRESSION_TYPE_NONE);
+  metadata.set_total_size_bytes(encrypt_result.ciphertext.size());
+  BlobMetadata::HpkePlusAeadMetadata* encryption_metadata =
+      metadata.mutable_hpke_plus_aead_data();
+  encryption_metadata->set_ciphertext_associated_data(
+      associated_metadata_any.value());
+  encryption_metadata->set_encrypted_symmetric_key(
+      encrypt_result.encrypted_symmetric_key);
+  encryption_metadata->set_encapsulated_public_key(encrypt_result.encapped_key);
+  *encryption_metadata->mutable_kms_symmetric_key_associated_data()
+       ->mutable_associated_metadata() = std::move(associated_metadata_any);
+  encryption_metadata->set_key_id(kInputKeyId);
 
   ReadResponse response;
   *response.mutable_first_response_metadata() = std::move(metadata);

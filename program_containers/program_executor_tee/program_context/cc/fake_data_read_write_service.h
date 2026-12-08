@@ -63,6 +63,18 @@ class FakeDataReadWriteService
                                            absl::string_view message)
       ABSL_LOCKS_EXCLUDED(mutex_);
 
+  // Stores a session blob as produced by ConstructUserSession: `checkpoint`
+  // bundled with a PrivacyIdMetadata for `privacy_id`, encrypted with a
+  // SessionTimeWindowMetadata for the given window as its associated metadata.
+  // The ReadResponse will be returned in response to a later ReadRequest for
+  // `blob_id`.
+  absl::Status StoreEncryptedSessionForKms(absl::string_view blob_id,
+                                           absl::string_view privacy_id,
+                                           int64_t window_start_seconds,
+                                           int64_t window_end_seconds,
+                                           absl::string_view checkpoint)
+      ABSL_LOCKS_EXCLUDED(mutex_);
+
   // Stores the provided message within a ReadResponse in an internal map such
   // that the ReadResponse will be returned in response to a later ReadRequest
   // for the given uri.

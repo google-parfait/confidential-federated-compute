@@ -24,6 +24,7 @@
 #include "grpcpp/server.h"
 #include "grpcpp/server_builder.h"
 #include "gtest/gtest.h"
+#include "program_executor_tee/privacy_units.h"
 #include "program_executor_tee/private_state.h"
 #include "program_executor_tee/program_context/cc/fake_data_read_write_service.h"
 #include "program_executor_tee/program_context/cc/generate_checkpoint.h"
@@ -78,12 +79,16 @@ class DataParserTest : public ::testing::Test {
             std::move(decryption_keys));
   }
 
-  // Create a DataParser with the given initial PrivateState.
-  void InitDataParser(std::optional<std::string> initial_state = std::nullopt) {
+  // Create a DataParser with the given initial PrivateState and optional
+  // privacy units (for programs over sessionized data).
+  void InitDataParser(
+      std::optional<std::string> initial_state = std::nullopt,
+      std::optional<PrivacyUnits> privacy_units = std::nullopt) {
     auto private_state_or =
         PrivateState::CreatePrivateState(std::move(initial_state));
     CHECK_OK(private_state_or);
     private_state_ = std::move(*private_state_or);
+    privacy_units_ = std::move(privacy_units);
 
     data_parser_ = std::make_unique<DataParser>(
         input_blob_decryptor_.get(), data_read_write_server_address_,
@@ -91,10 +96,13 @@ class DataParserTest : public ::testing::Test {
         absl::Base64Escape(fake_data_read_write_service_->GetKmsPublicKey()),
         absl::Base64Escape(kTestInvocationId), private_state_.get(),
         std::shared_ptr<oak::crypto::SigningKeyHandle>(
-            fake_data_read_write_service_->GetOakSigningKeyHandle()));
+            fake_data_read_write_service_->GetOakSigningKeyHandle()),
+        privacy_units_.has_value() ? &*privacy_units_ : nullptr);
   }
 
   void TearDown() override { fake_data_read_write_server_->Shutdown(); }
+
+  static constexpr int64_t kDay = 86400;
 
  protected:
   std::string data_read_write_server_address_;
@@ -102,6 +110,7 @@ class DataParserTest : public ::testing::Test {
   std::unique_ptr<Server> fake_data_read_write_server_;
 
   std::unique_ptr<PrivateState> private_state_;
+  std::optional<PrivacyUnits> privacy_units_;
   std::unique_ptr<DataParser> data_parser_;
   std::unique_ptr<confidential_federated_compute::Decryptor>
       input_blob_decryptor_;
@@ -383,6 +392,101 @@ TEST_F(DataParserTest, SaveRecoveryInfo_FailsWhenRestoreExpectedFirst) {
 
   ASSERT_TRUE(
       data_parser_->SaveRecoveryInfo("new_value", "new_recovery_key", {}).ok());
+}
+
+TEST_F(DataParserTest, Sessionized_ResolvesBlobOfMatchingPrivacyUnit) {
+  InitDataParser(
+      std::nullopt,
+      PrivacyUnits{{"unit_1", PrivacyUnit{.privacy_id = "user_1",
+                                          .window_start_seconds = kDay,
+                                          .window_end_seconds = 2 * kDay}}});
+  CHECK_OK(fake_data_read_write_service_->StoreEncryptedSessionForKms(
+      "unit_1", "user_1", kDay, 2 * kDay,
+      BuildClientCheckpointFromInts({4, 5, 6}, "tensor_name")));
+
+  auto tensor_proto =
+      data_parser_->ResolveBlobIdToTensor("unit_1", "tensor_name");
+  ASSERT_TRUE(tensor_proto.ok()) << tensor_proto.status();
+  auto tensor = Tensor::FromProto(std::move(*tensor_proto));
+  ASSERT_TRUE(tensor.ok());
+  EXPECT_THAT(tensor->AsAggVector<int>(),
+              ElementsAre(Pair<int>{0, 4}, Pair<int>{1, 5}, Pair<int>{2, 6}));
+}
+
+TEST_F(DataParserTest, Sessionized_RejectsBlobWithAnotherWindow) {
+  // The untrusted side serves the user's blob for another window.
+  InitDataParser(
+      std::nullopt,
+      PrivacyUnits{{"unit_1", PrivacyUnit{.privacy_id = "user_1",
+                                          .window_start_seconds = kDay,
+                                          .window_end_seconds = 2 * kDay}}});
+  CHECK_OK(fake_data_read_write_service_->StoreEncryptedSessionForKms(
+      "unit_1", "user_1", 2 * kDay, 3 * kDay,
+      BuildClientCheckpointFromInts({4, 5, 6}, "tensor_name")));
+
+  auto tensor_proto =
+      data_parser_->ResolveBlobIdToTensor("unit_1", "tensor_name");
+  EXPECT_EQ(tensor_proto.status().code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_THAT(tensor_proto.status().message(),
+              HasSubstr("time window of the requested blob does not match"));
+}
+
+TEST_F(DataParserTest, Sessionized_RejectsBlobOfAnotherPrivacyId) {
+  InitDataParser(
+      std::nullopt,
+      PrivacyUnits{{"unit_1", PrivacyUnit{.privacy_id = "user_1",
+                                          .window_start_seconds = kDay,
+                                          .window_end_seconds = 2 * kDay}}});
+  CHECK_OK(fake_data_read_write_service_->StoreEncryptedSessionForKms(
+      "unit_1", "user_2", kDay, 2 * kDay,
+      BuildClientCheckpointFromInts({4, 5, 6}, "tensor_name")));
+
+  auto tensor_proto =
+      data_parser_->ResolveBlobIdToTensor("unit_1", "tensor_name");
+  EXPECT_EQ(tensor_proto.status().code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_THAT(tensor_proto.status().message(),
+              HasSubstr("privacy ID of the requested blob does not match"));
+}
+
+TEST_F(DataParserTest, Sessionized_RejectsUnknownPrivacyUnit) {
+  InitDataParser(std::nullopt, PrivacyUnits{});
+  CHECK_OK(fake_data_read_write_service_->StoreEncryptedSessionForKms(
+      "unit_1", "user_1", kDay, 2 * kDay,
+      BuildClientCheckpointFromInts({4, 5, 6}, "tensor_name")));
+
+  auto tensor_proto =
+      data_parser_->ResolveBlobIdToTensor("unit_1", "tensor_name");
+  EXPECT_THAT(tensor_proto.status().message(),
+              HasSubstr("not one of the run's privacy units"));
+}
+
+TEST_F(DataParserTest, Sessionized_RejectsUnencryptedBlob) {
+  InitDataParser(
+      std::nullopt,
+      PrivacyUnits{{"unit_1", PrivacyUnit{.privacy_id = "user_1",
+                                          .window_start_seconds = kDay,
+                                          .window_end_seconds = 2 * kDay}}});
+  CHECK_OK(fake_data_read_write_service_->StorePlaintextMessage(
+      "unit_1", BuildClientCheckpointFromInts({4, 5, 6}, "tensor_name")));
+
+  auto tensor_proto =
+      data_parser_->ResolveBlobIdToTensor("unit_1", "tensor_name");
+  EXPECT_THAT(tensor_proto.status().message(), HasSubstr("must be encrypted"));
+}
+
+TEST_F(DataParserTest, Sessionized_RejectsUploadBlob) {
+  // An upload, whose associated metadata is a BlobHeader, isn't a session.
+  InitDataParser(
+      std::nullopt,
+      PrivacyUnits{{"unit_1", PrivacyUnit{.privacy_id = "user_1",
+                                          .window_start_seconds = kDay,
+                                          .window_end_seconds = 2 * kDay}}});
+  CHECK_OK(fake_data_read_write_service_->StoreEncryptedMessageForKms(
+      "unit_1", BuildClientCheckpointFromInts({4, 5, 6}, "tensor_name")));
+
+  auto tensor_proto =
+      data_parser_->ResolveBlobIdToTensor("unit_1", "tensor_name");
+  EXPECT_EQ(tensor_proto.status().code(), absl::StatusCode::kInvalidArgument);
 }
 
 }  // namespace
