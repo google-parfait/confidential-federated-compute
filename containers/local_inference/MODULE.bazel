@@ -44,7 +44,7 @@ bazel_dep(name = "highway", version = "1.2.0")
 # Bzlmod toolchain resolution.
 bazel_dep(name = "oak")
 bazel_dep(name = "platforms", version = "1.1.0")
-bazel_dep(name = "protobuf", version = "33.6", repo_name = "com_google_protobuf")
+bazel_dep(name = "protobuf", version = "36.2", repo_name = "com_google_protobuf")
 bazel_dep(name = "rules_cc", version = "0.2.28")
 bazel_dep(name = "rules_distroless", version = "0.9.4")
 bazel_dep(name = "rules_oci", version = "2.3.5")
@@ -143,10 +143,18 @@ use_repo(oak_crates, "oak_crates_index")
 # Makes the LLVM toolchain binaries load libraries that are missing on the host
 # (like libxml2) from the sysroot, while still preferring the host's own
 # libraries (like libc and libstdc++).
-single_version_override(
+archive_override(
     module_name = "protobuf",
-    patches = ["@@confidential-federated-compute+//third_party/protobuf:option_interpreter.patch"],
-    version = "33.6",
+    # Matches the root module; see the comment there.
+    integrity = "sha256-nORMOJDuk/j0A9shmOvXEfz4vq49E/GKNvW8FFh0j0A=",
+    patch_strip = 1,
+    patches = [
+        "@@confidential-federated-compute+//third_party/protobuf:option_interpreter_36.patch",
+        "@@confidential-federated-compute+//third_party/protobuf:syn_36.patch",
+        "@@confidential-federated-compute+//third_party/protobuf:crate_universe_36.patch",
+    ],
+    strip_prefix = "protobuf-36.2",
+    urls = ["https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protobuf-36.2.bazel.tar.gz"],
 )
 
 single_version_override(

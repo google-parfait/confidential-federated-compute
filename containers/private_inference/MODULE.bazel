@@ -43,7 +43,7 @@ bazel_dep(name = "toolchains_llvm", version = "1.13.0")
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "rules_python", version = "1.5.4")
 bazel_dep(name = "rules_proto", version = "7.1.0")
-bazel_dep(name = "protobuf", version = "33.6", repo_name = "com_google_protobuf")
+bazel_dep(name = "protobuf", version = "36.2", repo_name = "com_google_protobuf")
 bazel_dep(name = "grpc", version = "1.81.2", repo_name = "com_github_grpc_grpc")
 bazel_dep(name = "tink_cc", version = "2.9.2", repo_name = "com_google_tink")
 bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.2")  # Needed for JSON parsing
@@ -165,10 +165,18 @@ archive_override(
 oak_crates = use_extension("@oak//bazel/crates:extensions.bzl", "aliased_crates_repository")
 use_repo(oak_crates, "oak_crates_index")
 
-single_version_override(
+archive_override(
     module_name = "protobuf",
-    patches = ["@@confidential-federated-compute+//third_party/protobuf:option_interpreter.patch"],
-    version = "33.6",
+    # Matches the root module; see the comment there.
+    integrity = "sha256-nORMOJDuk/j0A9shmOvXEfz4vq49E/GKNvW8FFh0j0A=",
+    patch_strip = 1,
+    patches = [
+        "@@confidential-federated-compute+//third_party/protobuf:option_interpreter_36.patch",
+        "@@confidential-federated-compute+//third_party/protobuf:syn_36.patch",
+        "@@confidential-federated-compute+//third_party/protobuf:crate_universe_36.patch",
+    ],
+    strip_prefix = "protobuf-36.2",
+    urls = ["https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protobuf-36.2.bazel.tar.gz"],
 )
 
 single_version_override(
