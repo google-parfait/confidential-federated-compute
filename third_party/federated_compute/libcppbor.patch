@@ -1,15 +1,3 @@
-diff --git fcp/confidentialcompute/BUILD fcp/confidentialcompute/BUILD
---- fcp/confidentialcompute/BUILD
-+++ fcp/confidentialcompute/BUILD
-@@ -116,7 +116,7 @@ config_setting(
- 
- CBOR_OPTIONAL_DEPS = select({
-     ":cbor_supported": [
--        "//third_party/libcppbor",
-+        "@libcppbor",
-     ],
-     "//conditions:default": [
-     ],
 diff --git fcp/patches/libcppbor.patch fcp/patches/libcppbor.patch
 --- fcp/patches/libcppbor.patch
 +++ fcp/patches/libcppbor.patch
