@@ -78,6 +78,7 @@ cc_library(
 proto_library(
     name = "budget_proto",
     srcs = ["budget.proto"],
+    deps = ["@confidential_federated_compute//containers/common/time_budget:budget_proto"],
 )
 
 # buildifier: disable=native-cc-proto

@@ -21,6 +21,7 @@ package(default_visibility = ["//containers:__subpackages__"])
 proto_library(
     name = "budget_proto",
     srcs = ["budget.proto"],
+    visibility = ["//visibility:public"],
 )
 
 cc_proto_library(
