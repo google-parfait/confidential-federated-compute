@@ -16,12 +16,14 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
 
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "containers/session.h"
 #include "fcp/protos/confidentialcompute/confidential_transform.pb.h"
@@ -125,6 +127,17 @@ class Fn : public confidential_federated_compute::Session {
           protected_metadata_);
     }
 
+    // Messages to attach to blobs emitted by EmitEncrypted, encrypted with the
+    // specified reencryption key, as entries in the blob's
+    // EncryptedAssociatedMetadata. Each message is encrypted afresh for every
+    // emitted blob. If a message can't be encrypted, for example because the
+    // policy doesn't provide the key, EmitEncrypted fails.
+    MetadataView<fcp::confidentialcompute::AssociatedMetadata>
+    encrypted_associated_metadata(int reencryption_key_index) {
+      return MetadataView<fcp::confidentialcompute::AssociatedMetadata>(
+          encrypted_associated_metadata_[reencryption_key_index]);
+    }
+
     // Emit methods (delegates to session_context, auto-attaches metadata).
     bool Emit(fcp::confidentialcompute::ReadResponse read_response);
     bool EmitUnencrypted(Session::KV kv);
@@ -148,6 +161,10 @@ class Fn : public confidential_federated_compute::Session {
     Context& session_context_;
     fcp::confidentialcompute::AssociatedMetadata associated_metadata_;
     fcp::confidentialcompute::ProtectedMetadata protected_metadata_;
+    // Plaintext messages to encrypt into each emitted blob's
+    // EncryptedAssociatedMetadata, keyed by reencryption key index.
+    std::map<int, fcp::confidentialcompute::AssociatedMetadata>
+        encrypted_associated_metadata_;
     std::string release_token_;
   };
 

@@ -48,6 +48,8 @@ namespace confidential_federated_compute {
 namespace {
 
 using ::absl_testing::IsOk;
+using ::absl_testing::IsOkAndHolds;
+using ::absl_testing::StatusIs;
 using ::fcp::base::FromGrpcStatus;
 using ::fcp::confidential_compute::EncryptMessageResult;
 using ::fcp::confidential_compute::MessageEncryptor;
@@ -247,6 +249,7 @@ class ConfidentialTransformServerBaseTest : public Test {
     auto public_private_key_pair =
         crypto_test_utils::GenerateKeyPair(std::string(kKeyId));
     public_key_ = public_private_key_pair.first;
+    private_key_ = public_private_key_pair.second;
     AuthorizeConfidentialTransformResponse::ProtectedResponse
         protected_response;
     *protected_response.add_result_encryption_keys() =
@@ -336,6 +339,7 @@ class ConfidentialTransformServerBaseTest : public Test {
   std::unique_ptr<ConfidentialTransform::Stub> stub_;
   std::unique_ptr<ClientEncryptor> oak_client_encryptor_;
   std::string public_key_;
+  std::string private_key_;
 };
 
 TEST_F(ConfidentialTransformServerBaseTest, ValidStreamInitialize) {
@@ -1426,6 +1430,49 @@ TEST_F(ConfidentialTransformServerBaseTest, EmitEncrypted) {
                   .has_associated_metadata());
   // Random blob ID is present
   EXPECT_GT(hpke_plus_aead_data.blob_id().size(), 0);
+}
+
+TEST_F(ConfidentialTransformServerBaseTest, EncryptIntermediate) {
+  InitializeTransform();
+  absl::StatusOr<Session::Context::EncryptedResult> encrypted;
+  absl::StatusOr<Session::Context::EncryptedResult> encrypted_again;
+  absl::StatusOr<Session::Context::EncryptedResult> invalid_index_result;
+  auto mock_session = std::make_unique<MockSession>();
+  EXPECT_CALL(*mock_session, Configure)
+      .WillOnce(
+          [&](ConfigureRequest request,
+              Session::Context& context) -> absl::StatusOr<ConfigureResponse> {
+            encrypted = context.EncryptIntermediate(0, "foobar");
+            encrypted_again = context.EncryptIntermediate(0, "foobar");
+            invalid_index_result = context.EncryptIntermediate(1, "foobar");
+            return ConfigureResponse{};
+          });
+  service_->AddSession(std::move(mock_session));
+
+  SessionRequest configure_request;
+  SessionResponse configure_response;
+  configure_request.mutable_configure()->set_chunk_size(1000);
+  grpc::ClientContext context;
+  auto stream = stub_->Session(&context);
+  CHECK(stream->Write(configure_request));
+  // Nothing is emitted, so the next response is the ConfigureResponse.
+  CHECK(stream->Read(&configure_response));
+  EXPECT_TRUE(configure_response.has_configure());
+
+  ASSERT_THAT(encrypted, IsOk());
+  EXPECT_EQ(encrypted->metadata.hpke_plus_aead_data().key_id(), kKeyId);
+  Decryptor decryptor({private_key_});
+  EXPECT_THAT(
+      decryptor.DecryptBlob(encrypted->metadata, encrypted->ciphertext, kKeyId),
+      IsOkAndHolds("foobar"));
+  // Each call uses fresh randomness.
+  ASSERT_THAT(encrypted_again, IsOk());
+  EXPECT_NE(encrypted_again->ciphertext, encrypted->ciphertext);
+  EXPECT_NE(
+      encrypted_again->metadata.hpke_plus_aead_data().encapsulated_public_key(),
+      encrypted->metadata.hpke_plus_aead_data().encapsulated_public_key());
+  EXPECT_THAT(invalid_index_result,
+              StatusIs(absl::StatusCode::kInvalidArgument));
 }
 
 TEST_F(ConfidentialTransformServerBaseTest, EmitReleasable) {

@@ -92,6 +92,8 @@ class SessionContextImpl : public Session::Context {
                       std::optional<absl::string_view> src_state,
                       absl::string_view dst_state,
                       std::string& release_token) override;
+  absl::StatusOr<EncryptedResult> EncryptIntermediate(
+      int reencryption_key_index, absl::string_view plaintext) override;
   Counters& GetCounters() override;
 
   bool Emit(std::string data, google::protobuf::Any config,
@@ -103,6 +105,22 @@ class SessionContextImpl : public Session::Context {
 };
 
 Counters& SessionContextImpl::GetCounters() { return counters_; }
+
+absl::StatusOr<Session::Context::EncryptedResult>
+SessionContextImpl::EncryptIntermediate(int reencryption_key_index,
+                                        absl::string_view plaintext) {
+  if (!encryptor_.has_value()) {
+    return absl::FailedPreconditionError(
+        "KMS reencryption context isn't initialized");
+  }
+  // The encrypted value isn't a blob of its own, so it has no blob ID.
+  ABSL_ASSIGN_OR_RETURN(
+      KmsEncryptor::EncryptedResult encrypted_result,
+      encryptor_->EncryptIntermediateResult(reencryption_key_index, plaintext,
+                                            /*blob_id=*/""));
+  return EncryptedResult{.ciphertext = std::move(encrypted_result.ciphertext),
+                         .metadata = std::move(encrypted_result.metadata)};
+}
 
 bool SessionContextImpl::Emit(ReadResponse read_response) {
   SessionResponse session_response;

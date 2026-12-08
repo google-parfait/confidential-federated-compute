@@ -40,6 +40,8 @@ class MockContext : public confidential_federated_compute::Session::Context {
               (int, Session::KV, std::optional<absl::string_view>,
                absl::string_view, std::string&),
               (override));
+  MOCK_METHOD(absl::StatusOr<EncryptedResult>, EncryptIntermediate,
+              (int, absl::string_view), (override));
   MOCK_METHOD(Counters&, GetCounters, (), (override));
 
   Counters counters_;
