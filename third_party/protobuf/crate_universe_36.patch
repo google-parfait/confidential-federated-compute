@@ -1,0 +1,40 @@
+# Copy of containers/willow/third_party/protobuf/crate_universe.patch for the other
+# modules on protobuf 36.2. Apply with patch_strip = 1.
+#
+# Why this patch is needed:
+#   Protobuf 36.2's MODULE.bazel loads the crate_universe module extension from
+#   the legacy singular `@rules_rust//crate_universe:extension.bzl`, which
+#   rules_rust 0.71.0 removed in favor of `extensions.bzl`. Using `extensions.bzl`
+#   without renaming protobuf's default `crates` repo name causes it to collide
+#   with `secure_aggregation`'s `crates` repo in the shared extension instance.
+#
+# What it does:
+#   Updates `@rules_rust//crate_universe:extension.bzl` to
+#   `@rules_rust//crate_universe:extensions.bzl` and renames protobuf's
+#   crate_universe repository from the default `crates` to `protobuf_crates`
+#   (preserving `@crate_index` via `use_repo`). Applied after `syn.patch`.
+#
+# When it can be removed:
+#   Once upstream protobuf updates its MODULE.bazel to load `extensions.bzl` with
+#   a non-colliding crate_universe repository name (or rules_rust/Bazel
+#   isolates transitive crate_universe usages by default).
+diff --git a/MODULE.bazel b/MODULE.bazel
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -193,7 +193,7 @@
+     versions = ["1.85.0"],
+ )
+ 
+-crate = use_extension("@rules_rust//crate_universe:extension.bzl", "crate")
++crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+ crate.spec(
+     package = "googletest",
+     version = ">0.0.0",
+@@ -216,5 +216,5 @@
+     features = ["full"],
+ )
+-crate.from_specs()
+-use_repo(crate, crate_index = "crates")
++crate.from_specs(name = "protobuf_crates")
++use_repo(crate, crate_index = "protobuf_crates")
+ 

@@ -1,0 +1,155 @@
+# Reset the OptionInterpreter DynamicMessageFactory on each interpretation pass
+# to avoid stale prototypes.
+#
+# Origin:
+# Cherry-picked from upstream protocolbuffers/protobuf commit
+# https://github.com/protocolbuffers/protobuf/commit/f2014836400b68adf3a8639f8eba5ec5d0aa6f87
+# and adapted to protobuf 36.2, where OptionInterpreter is declared in
+# src/google/protobuf/descriptor_builder.h and defined in
+# src/google/protobuf/descriptor.cc.
+#
+# When this patch can be removed:
+# Remove once the modules using it upgrade to a protobuf release that includes
+# commit f2014836400b68adf3a8639f8eba5ec5d0aa6f87.
+#
+# This is a copy of containers/willow/third_party/protobuf/option_interpreter.patch
+# for modules on protobuf 36.2; option_interpreter.patch in this directory is
+# the protobuf 33.x variant. Apply with patch_strip = 1.
+diff --git a/src/google/protobuf/descriptor_builder.h b/src/google/protobuf/descriptor_builder.h
+--- a/src/google/protobuf/descriptor_builder.h
++++ b/src/google/protobuf/descriptor_builder.h
+@@ -11,6 +11,7 @@
+ #include <algorithm>
+ #include <cstdint>
+ #include <memory>
++#include <optional>
+ #include <string>
+ #include <vector>
+ 
+@@ -21,6 +22,7 @@
+ #include "absl/container/flat_hash_set.h"
+ #include "absl/functional/function_ref.h"
+ #include "absl/types/optional.h"
++#include "absl/types/span.h"
+ #include "google/protobuf/descriptor.h"
+ #include "google/protobuf/descriptor.pb.h"
+ #include "google/protobuf/dynamic_message.h"
+@@ -437,20 +439,25 @@
+     // Interprets the uninterpreted options in the specified Options message.
+     // On error, calls AddError() on the underlying builder and returns false.
+     // Otherwise returns true.
+-    bool InterpretOptionExtensions(OptionsToInterpret* options_to_interpret);
++    bool InterpretOptionExtensions(
++        absl::Span<OptionsToInterpret> options_to_interpret);
+ 
+     // Interprets the uninterpreted feature options in the specified Options
+-    // message. On error, calls AddError() on the underlying builder and returns
+-    // false. Otherwise returns true.
+-    bool InterpretNonExtensionOptions(OptionsToInterpret* options_to_interpret);
++    // messages. On error, calls AddError() on the underlying builder and
++    // returns false. Otherwise returns true.
++    bool InterpretNonExtensionOptions(
++        absl::Span<OptionsToInterpret> options_to_interpret);
+ 
+     // Updates the given source code info by re-writing uninterpreted option
+     // locations to refer to the corresponding interpreted option.
+     void UpdateSourceCodeInfo(SourceCodeInfo* info);
+ 
+     class AggregateOptionFinder;
+ 
+    private:
++    bool InterpretOptionsSpan(
++        absl::Span<OptionsToInterpret> options_to_interpret,
++        bool skip_extensions);
+     bool InterpretOptionsImpl(OptionsToInterpret* options_to_interpret,
+                               bool skip_extensions);
+ 
+@@ -556,8 +563,11 @@
+     // index portion of the element path when interpreting a single option.
+     absl::flat_hash_map<SourceCodePath, int> repeated_option_counts_;
+ 
+-    // Factory used to create the dynamic messages we need to parse
+-    // any aggregate option values we encounter.
+-    DynamicMessageFactory dynamic_factory_;
++    // Factory used to create the dynamic messages we need to parse any
++    // aggregate option values we encounter. Scoped to each
++    // InterpretOptionsSpan() call so prototypes cached before
++    // PostProcessFieldFeatures() cannot be reused in later passes after field
++    // representations (e.g., ctype) change.
++    std::optional<DynamicMessageFactory> dynamic_factory_;
+   };
+ 
+diff --git a/src/google/protobuf/descriptor.cc b/src/google/protobuf/descriptor.cc
+--- a/src/google/protobuf/descriptor.cc
++++ b/src/google/protobuf/descriptor.cc
+@@ -5861,11 +5861,8 @@
+   // extensions defined in this file may have features attached to them.
+   if (!had_errors_) {
+     OptionInterpreter option_interpreter(this);
+-    for (std::vector<OptionsToInterpret>::iterator iter =
+-             options_to_interpret_.begin();
+-         iter != options_to_interpret_.end(); ++iter) {
+-      option_interpreter.InterpretNonExtensionOptions(&(*iter));
+-    }
++    option_interpreter.InterpretNonExtensionOptions(
++        absl::MakeSpan(options_to_interpret_));
+ 
+     // Handle feature resolution.  This must occur after option interpretation,
+     // but before validation.
+@@ -5899,10 +5896,7 @@
+     // options_to_interpret_ during descriptor building.  Cross-linking has made
+     // extension options known, so all interpretations should now succeed.
+-    for (std::vector<OptionsToInterpret>::iterator iter =
+-             options_to_interpret_.begin();
+-         iter != options_to_interpret_.end(); ++iter) {
+-      option_interpreter.InterpretOptionExtensions(&(*iter));
+-    }
++    option_interpreter.InterpretOptionExtensions(
++        absl::MakeSpan(options_to_interpret_));
+     options_to_interpret_.clear();
+     if (info != nullptr) {
+       option_interpreter.UpdateSourceCodeInfo(info);
+@@ -8885,12 +8879,29 @@
+ internal::DescriptorBuilder::OptionInterpreter::~OptionInterpreter() = default;
+ 
+ bool internal::DescriptorBuilder::OptionInterpreter::InterpretOptionExtensions(
+-    OptionsToInterpret* options_to_interpret) {
+-  return InterpretOptionsImpl(options_to_interpret, /*skip_extensions=*/false);
++    absl::Span<OptionsToInterpret> options_to_interpret) {
++  return InterpretOptionsSpan(options_to_interpret, /*skip_extensions=*/false);
+ }
+ bool internal::DescriptorBuilder::OptionInterpreter::
+-    InterpretNonExtensionOptions(OptionsToInterpret* options_to_interpret) {
+-  return InterpretOptionsImpl(options_to_interpret, /*skip_extensions=*/true);
++    InterpretNonExtensionOptions(
++        absl::Span<OptionsToInterpret> options_to_interpret) {
++  return InterpretOptionsSpan(options_to_interpret, /*skip_extensions=*/true);
++}
++bool internal::DescriptorBuilder::OptionInterpreter::InterpretOptionsSpan(
++    absl::Span<OptionsToInterpret> options_to_interpret, bool skip_extensions) {
++  // PostProcessFieldFeatures() between passes can change field representations
++  // (e.g., ctype) of message types defined in the current file, invalidating
++  // prototypes cached during the non-extension pass. Keep the factory scoped
++  // to each pass so stale prototypes cannot be reused.
++  dynamic_factory_.emplace();
++  bool success = true;
++  for (OptionsToInterpret& opt : options_to_interpret) {
++    if (!InterpretOptionsImpl(&opt, skip_extensions)) {
++      success = false;
++    }
++  }
++  dynamic_factory_.reset();
++  return success;
+ }
+ bool internal::DescriptorBuilder::OptionInterpreter::InterpretOptionsImpl(
+     OptionsToInterpret* options_to_interpret, bool skip_extensions) {
+@@ -9758,7 +9769,8 @@
+   }
+ 
+   const Descriptor* type = option_field->message_type();
+-  std::unique_ptr<Message> dynamic(dynamic_factory_.GetPrototype(type)->New());
++  ABSL_CHECK(dynamic_factory_.has_value());
++  std::unique_ptr<Message> dynamic(dynamic_factory_->GetPrototype(type)->New());
+   ABSL_CHECK(dynamic.get() != nullptr)
+       << "Could not create an instance of " << option_field->DebugString();
+ 
