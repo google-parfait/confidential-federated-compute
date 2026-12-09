@@ -120,6 +120,23 @@ class Session {
                                 absl::string_view dst_state,
                                 std::string& release_token) = 0;
 
+    // The result of `EncryptIntermediate`.
+    struct EncryptedResult {
+      std::string ciphertext;
+      fcp::confidentialcompute::BlobMetadata metadata;
+    };
+
+    // Encrypts `plaintext` using the specified reencryption key, in the same
+    // way as `EmitEncrypted` encrypts a blob, but returns the result instead of
+    // emitting it. This is for values that are encrypted for other parts of
+    // the pipeline but aren't blobs of their own, such as values placed in the
+    // associated metadata of an emitted blob.
+    virtual absl::StatusOr<EncryptedResult> EncryptIntermediate(
+        int reencryption_key_index, absl::string_view plaintext) {
+      return absl::UnimplementedError(
+          "EncryptIntermediate is not supported by this context.");
+    }
+
     // Returns a reference to the counters.
     virtual Counters& GetCounters() = 0;
   };

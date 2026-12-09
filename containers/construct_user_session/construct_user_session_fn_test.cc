@@ -55,6 +55,7 @@ using ::fcp::confidentialcompute::AssociatedMetadata;
 using ::fcp::confidentialcompute::BlobHeader;
 using ::fcp::confidentialcompute::CommitRequest;
 using ::fcp::confidentialcompute::ConstructUserSessionInitConfig;
+using ::fcp::confidentialcompute::EncryptedAssociatedMetadata;
 using ::fcp::confidentialcompute::PrivacyIdMetadata;
 using ::fcp::confidentialcompute::ProtectedMetadata;
 using ::fcp::confidentialcompute::SessionTimeWindowMetadata;
@@ -71,6 +72,7 @@ using ::tensorflow_federated::aggregation::Tensor;
 using ::testing::_;
 using ::testing::Contains;
 using ::testing::ElementsAre;
+using ::testing::ElementsAreArray;
 using ::testing::Eq;
 using ::testing::HasSubstr;
 using ::testing::Return;
@@ -132,13 +134,15 @@ std::string BuildCheckpoint(
 // Helper to create a ConstructUserSessionInitConfig packed in an Any.
 Any MakeValidConfig(
     absl::Time window_start = Hours(0), absl::Time window_end = Hours(24),
-    const std::string& on_device_query_name = std::string(kQueryName)) {
+    const std::string& on_device_query_name = std::string(kQueryName),
+    bool compute_enc_privacy_id = false) {
   ConstructUserSessionInitConfig config;
   *config.mutable_time_window_metadata()->mutable_session_window_start() =
       TimeUtil::NanosecondsToTimestamp(absl::ToUnixNanos(window_start));
   *config.mutable_time_window_metadata()->mutable_session_window_end() =
       TimeUtil::NanosecondsToTimestamp(absl::ToUnixNanos(window_end));
   config.set_on_device_query_name(on_device_query_name);
+  config.set_compute_enc_privacy_id(compute_enc_privacy_id);
   Any any;
   any.PackFrom(config);
   return any;
@@ -582,6 +586,147 @@ TEST_F(ConstructUserSessionFnTest, EmittedKvHasTimeWindowMetadata) {
   EXPECT_EQ(time_window.session_window_end(),
             TimeUtil::NanosecondsToTimestamp(absl::ToUnixNanos(Hours(24))));
   EXPECT_THAT(time_window.key_ids(), ElementsAre("key_1"));
+}
+
+// Returns a fake result of encrypting `plaintext`, which the tests below use in
+// place of real encryption by the session context.
+Session::Context::EncryptedResult FakeEncrypt(absl::string_view plaintext) {
+  Session::Context::EncryptedResult result;
+  result.ciphertext = absl::StrCat("encrypted_", plaintext);
+  result.metadata.mutable_hpke_plus_aead_data()->set_key_id(
+      "enc_privacy_id_key");
+  return result;
+}
+
+// Returns the serialized PrivacyIdMetadata holding `privacy_id`.
+std::string SerializedPrivacyIdMetadata(absl::string_view privacy_id) {
+  PrivacyIdMetadata privacy_id_metadata;
+  privacy_id_metadata.set_privacy_id(privacy_id);
+  return privacy_id_metadata.SerializeAsString();
+}
+
+// Returns the single encrypted entry in the EncryptedAssociatedMetadata in
+// `metadata`, failing the test if there isn't exactly one.
+EncryptedAssociatedMetadata::Entry GetEncryptedPrivacyId(
+    const AssociatedMetadata& metadata) {
+  std::vector<EncryptedAssociatedMetadata> found;
+  for (const Any& entry : metadata.metadata()) {
+    EncryptedAssociatedMetadata encrypted_associated_metadata;
+    if (entry.UnpackTo(&encrypted_associated_metadata)) {
+      found.push_back(std::move(encrypted_associated_metadata));
+    }
+  }
+  EXPECT_EQ(found.size(), 1);
+  if (found.empty()) return EncryptedAssociatedMetadata::Entry();
+  EXPECT_EQ(found[0].entries_size(), 1);
+  if (found[0].entries_size() == 0) return EncryptedAssociatedMetadata::Entry();
+  return found[0].entries(0);
+}
+
+class ConstructUserSessionFnWithEncPrivacyIdTest : public Test {
+ protected:
+  void SetUp() override {
+    auto factory = CreateConstructUserSessionFnFactoryProvider(
+        MakeValidConfig(Hours(0), Hours(24), std::string(kQueryName),
+                        /*compute_enc_privacy_id=*/true),
+        Any(), WriteConfigurationMap{});
+    CHECK_OK(factory);
+    auto fn = (*factory)->CreateFn();
+    CHECK_OK(fn);
+    fn_ = *std::move(fn);
+  }
+
+  std::unique_ptr<fns::Fn> fn_;
+  StrictMock<MockContext> context_;
+};
+
+TEST_F(ConstructUserSessionFnWithEncPrivacyIdTest,
+       EncryptsPrivacyIdWithSecondKeyAndAttachesIt) {
+  std::string checkpoint = BuildCheckpoint("user_1", {EventTimeAt(Hours(12))},
+                                           kQueryName, {{"score", {42}}});
+  ASSERT_THAT(DoWrite(*fn_, context_, checkpoint, "blob_1", "key_1"), IsOk());
+
+  // The PrivacyIdMetadata is encrypted with the second reencryption key.
+  EXPECT_CALL(context_, EncryptIntermediate(
+                            Eq(1), Eq(SerializedPrivacyIdMetadata("user_1"))))
+      .WillOnce(Return(FakeEncrypt(SerializedPrivacyIdMetadata("user_1"))));
+  AssociatedMetadata emitted_metadata;
+  EXPECT_CALL(context_, EmitEncrypted(Eq(0), _, _))
+      .WillOnce([&emitted_metadata](int, Session::KV,
+                                    google::protobuf::Any metadata) {
+        emitted_metadata = ToAssociatedMetadata(metadata);
+        return true;
+      });
+  ASSERT_THAT(fn_->Commit(CommitRequest(), context_), IsOk());
+
+  // The session's associated metadata holds its time window and the encrypted
+  // PrivacyIdMetadata.
+  ASSERT_EQ(emitted_metadata.metadata_size(), 2);
+  SessionTimeWindowMetadata time_window;
+  EXPECT_TRUE(emitted_metadata.metadata(0).UnpackTo(&time_window));
+  EncryptedAssociatedMetadata::Entry encrypted_privacy_id =
+      GetEncryptedPrivacyId(emitted_metadata);
+  EXPECT_EQ(encrypted_privacy_id.type_url(),
+            "type.googleapis.com/fcp.confidentialcompute.PrivacyIdMetadata");
+  EXPECT_EQ(encrypted_privacy_id.ciphertext(),
+            absl::StrCat("encrypted_", SerializedPrivacyIdMetadata("user_1")));
+  EXPECT_EQ(encrypted_privacy_id.metadata().hpke_plus_aead_data().key_id(),
+            "enc_privacy_id_key");
+}
+
+TEST_F(ConstructUserSessionFnWithEncPrivacyIdTest,
+       EachSessionGetsItsOwnPrivacyIdEncrypted) {
+  std::string checkpoint_1 = BuildCheckpoint("user_1", {EventTimeAt(Hours(1))},
+                                             kQueryName, {{"score", {1}}});
+  std::string checkpoint_2 = BuildCheckpoint("user_2", {EventTimeAt(Hours(2))},
+                                             kQueryName, {{"score", {2}}});
+  ASSERT_THAT(DoWrite(*fn_, context_, checkpoint_1, "blob_1", "key_1"), IsOk());
+  ASSERT_THAT(DoWrite(*fn_, context_, checkpoint_2, "blob_2", "key_2"), IsOk());
+
+  EXPECT_CALL(context_, EncryptIntermediate(Eq(1), _))
+      .Times(2)
+      .WillRepeatedly([](int, absl::string_view plaintext) {
+        return FakeEncrypt(plaintext);
+      });
+  std::vector<std::string> expected_ciphertexts;
+  std::vector<std::string> ciphertexts;
+  EXPECT_CALL(context_, EmitEncrypted(Eq(0), _, _))
+      .Times(2)
+      .WillRepeatedly([&](int, Session::KV kv, google::protobuf::Any metadata) {
+        expected_ciphertexts.push_back(absl::StrCat(
+            "encrypted_",
+            SerializedPrivacyIdMetadata(GetEmittedPrivacyId(kv.data))));
+        ciphertexts.push_back(
+            GetEncryptedPrivacyId(ToAssociatedMetadata(metadata)).ciphertext());
+        return true;
+      });
+  ASSERT_THAT(fn_->Commit(CommitRequest(), context_), IsOk());
+
+  // Each session carries the encryption of the privacy ID in its own protected
+  // metadata.
+  EXPECT_THAT(ciphertexts, ElementsAreArray(expected_ciphertexts));
+  EXPECT_THAT(
+      ciphertexts,
+      UnorderedElementsAre(
+          absl::StrCat("encrypted_", SerializedPrivacyIdMetadata("user_1")),
+          absl::StrCat("encrypted_", SerializedPrivacyIdMetadata("user_2"))));
+}
+
+TEST_F(ConstructUserSessionFnWithEncPrivacyIdTest,
+       FailsIfPrivacyIdEncryptionFails) {
+  std::string checkpoint = BuildCheckpoint("user_1", {EventTimeAt(Hours(12))},
+                                           kQueryName, {{"score", {42}}});
+  ASSERT_THAT(DoWrite(*fn_, context_, checkpoint, "blob_1", "key_1"), IsOk());
+
+  // E.g. the policy doesn't give the container a second reencryption key. No
+  // session is emitted (the StrictMock fails on any EmitEncrypted call).
+  EXPECT_CALL(context_, EncryptIntermediate(Eq(1), _))
+      .WillOnce(
+          Return(absl::InvalidArgumentError("Invalid reencryption index 1")));
+
+  EXPECT_THAT(fn_->Commit(CommitRequest(), context_),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Failed to emit encrypted session output")));
 }
 
 }  // namespace

@@ -63,6 +63,12 @@ using ::tensorflow_federated::aggregation::
     FederatedComputeCheckpointParserFactory;
 using ::tensorflow_federated::aggregation::Tensor;
 
+// The index of the reencryption key used to encrypt the session outputs.
+constexpr int kSessionReencryptionKeyIndex = 0;
+// The index of the reencryption key used to encrypt privacy IDs when
+// `compute_enc_privacy_id` is set.
+constexpr int kEncPrivacyIdReencryptionKeyIndex = 1;
+
 // Extracts the key ID from the BlobHeader contained within AssociatedMetadata,
 // if present.
 absl::StatusOr<std::string> ExtractKeyId(
@@ -110,14 +116,19 @@ struct IngestionResult {
 // concatenated into a single output tensor and thus must have the same dtype.
 class ConstructUserSessionFn final : public fns::BatchDoFn {
  public:
+  // If `compute_enc_privacy_id` is set, each session output's PrivacyIdMetadata
+  // is also attached to it encrypted with the reencryption key at
+  // kEncPrivacyIdReencryptionKeyIndex.
   explicit ConstructUserSessionFn(absl::Time window_start,
                                   absl::Time window_end,
-                                  std::string on_device_query_name)
+                                  std::string on_device_query_name,
+                                  bool compute_enc_privacy_id)
       : window_start_(window_start),
         window_end_(window_end),
         on_device_query_name_(std::move(on_device_query_name)),
         event_time_tensor_name_(
-            absl::StrCat(on_device_query_name_, "/", kEventTimeColumnName)) {}
+            absl::StrCat(on_device_query_name_, "/", kEventTimeColumnName)),
+        compute_enc_privacy_id_(compute_enc_privacy_id) {}
 
   absl::Status Do(google::protobuf::Any config,
                   std::vector<Element> accumulated_inputs,
@@ -143,6 +154,8 @@ class ConstructUserSessionFn final : public fns::BatchDoFn {
   const absl::Time window_end_;
   const std::string on_device_query_name_;
   const std::string event_time_tensor_name_;
+  // Whether session outputs should include an encrypted PrivacyIdMetadata.
+  const bool compute_enc_privacy_id_;
 };
 
 absl::Status ConstructUserSessionFn::Do(google::protobuf::Any config,
@@ -267,9 +280,13 @@ absl::Status ConstructUserSessionFn::EmitSessionOutput(
   fcp::confidentialcompute::PrivacyIdMetadata privacy_id_metadata;
   privacy_id_metadata.set_privacy_id(privacy_id);
   context.protected_metadata().Pack(privacy_id_metadata);
+  if (compute_enc_privacy_id_) {
+    context.encrypted_associated_metadata(kEncPrivacyIdReencryptionKeyIndex)
+        .Pack(privacy_id_metadata);
+  }
 
   // Emit the session output encrypted.
-  if (!context.EmitEncrypted(/*reencryption_key_index=*/0,
+  if (!context.EmitEncrypted(kSessionReencryptionKeyIndex,
                              Session::KV(std::move(output_data)))) {
     return absl::InternalError("Failed to emit encrypted session output");
   }
@@ -282,20 +299,24 @@ class ConstructUserSessionFnFactory final : public fns::FnFactory {
  public:
   explicit ConstructUserSessionFnFactory(absl::Time window_start,
                                          absl::Time window_end,
-                                         std::string on_device_query_name)
+                                         std::string on_device_query_name,
+                                         bool compute_enc_privacy_id)
       : window_start_(window_start),
         window_end_(window_end),
-        on_device_query_name_(std::move(on_device_query_name)) {}
+        on_device_query_name_(std::move(on_device_query_name)),
+        compute_enc_privacy_id_(compute_enc_privacy_id) {}
 
   absl::StatusOr<std::unique_ptr<fns::Fn>> CreateFn() const override {
     return std::make_unique<ConstructUserSessionFn>(window_start_, window_end_,
-                                                    on_device_query_name_);
+                                                    on_device_query_name_,
+                                                    compute_enc_privacy_id_);
   }
 
  private:
   const absl::Time window_start_;
   const absl::Time window_end_;
   const std::string on_device_query_name_;
+  const bool compute_enc_privacy_id_;
 };
 
 }  // namespace
@@ -339,7 +360,8 @@ CreateConstructUserSessionFnFactoryProvider(
   }
 
   return std::make_unique<ConstructUserSessionFnFactory>(
-      window_start, window_end, config.on_device_query_name());
+      window_start, window_end, config.on_device_query_name(),
+      config.compute_enc_privacy_id());
 }
 
 }  // namespace confidential_federated_compute::construct_user_session

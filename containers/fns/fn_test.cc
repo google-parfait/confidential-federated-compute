@@ -16,11 +16,14 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/cord.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/string_view.h"
 #include "containers/common/io/any_bundle.h"
 #include "containers/fns/testing/mock_fn.h"
 #include "containers/session.h"
@@ -42,6 +45,7 @@ using ::fcp::confidentialcompute::CommitRequest;
 using ::fcp::confidentialcompute::CommitResponse;
 using ::fcp::confidentialcompute::ConfigureRequest;
 using ::fcp::confidentialcompute::ConfigureResponse;
+using ::fcp::confidentialcompute::EncryptedAssociatedMetadata;
 using ::fcp::confidentialcompute::FinalizeRequest;
 using ::fcp::confidentialcompute::ProtectedMetadata;
 using ::fcp::confidentialcompute::ReadResponse;
@@ -200,6 +204,219 @@ TEST_F(FnTest, EmitEncryptedWithoutMetadataUsesBlobHeaderPath) {
 TEST_F(FnTest, EmitEncryptedAfterClearMetadataUsesBlobHeaderPath) {
   Fn::FnContext fn_context(mock_context_, CreateMetadata("blob_id", "key_id"));
   fn_context.associated_metadata().Clear();
+  EXPECT_CALL(mock_context_, EmitEncrypted(0, _)).WillOnce(Return(true));
+
+  EXPECT_TRUE(fn_context.EmitEncrypted(0, Session::KV("output_data")));
+}
+
+// Returns a fake result of encrypting `plaintext` with the reencryption key at
+// `key_index`, in place of real encryption by the session context.
+Session::Context::EncryptedResult FakeEncrypt(int key_index,
+                                              absl::string_view plaintext) {
+  Session::Context::EncryptedResult result;
+  result.ciphertext = absl::StrCat("encrypted_", key_index, "_", plaintext);
+  result.metadata.mutable_hpke_plus_aead_data()->set_key_id(
+      absl::StrCat("key_", key_index));
+  return result;
+}
+
+// Returns the EncryptedAssociatedMetadata in `metadata`, failing the test if
+// there isn't exactly one.
+EncryptedAssociatedMetadata GetEncryptedAssociatedMetadata(
+    const AssociatedMetadata& metadata) {
+  std::vector<EncryptedAssociatedMetadata> found;
+  for (const Any& entry : metadata.metadata()) {
+    EncryptedAssociatedMetadata encrypted;
+    if (entry.UnpackTo(&encrypted)) found.push_back(std::move(encrypted));
+  }
+  EXPECT_EQ(found.size(), 1);
+  return found.empty() ? EncryptedAssociatedMetadata() : found[0];
+}
+
+TEST_F(FnTest, EmitEncryptedAttachesEncryptedAssociatedMetadata) {
+  Fn::FnContext fn_context(mock_context_, CreateMetadata("blob_id", "key_id"));
+  BlobHeader secret;
+  secret.set_blob_id("secret");
+  fn_context.encrypted_associated_metadata(1).Pack(secret);
+  EXPECT_CALL(mock_context_, EncryptIntermediate(1, secret.SerializeAsString()))
+      .WillOnce(&FakeEncrypt);
+  AssociatedMetadata emitted_metadata;
+  EXPECT_CALL(mock_context_, EmitEncrypted(0, _, _))
+      .WillOnce(
+          DoAll(SaveAssociatedMetadataArg<2>(&emitted_metadata), Return(true)));
+
+  EXPECT_TRUE(fn_context.EmitEncrypted(0, Session::KV("output_data")));
+
+  // The plaintext associated metadata is kept, and the encrypted message is
+  // added in an EncryptedAssociatedMetadata.
+  ASSERT_EQ(emitted_metadata.metadata_size(), 2);
+  BlobHeader header;
+  ASSERT_TRUE(emitted_metadata.metadata(0).UnpackTo(&header));
+  EXPECT_EQ(header.blob_id(), "blob_id");
+  EncryptedAssociatedMetadata encrypted =
+      GetEncryptedAssociatedMetadata(emitted_metadata);
+  ASSERT_EQ(encrypted.entries_size(), 1);
+  EXPECT_EQ(encrypted.entries(0).type_url(),
+            "type.googleapis.com/fcp.confidentialcompute.BlobHeader");
+  EXPECT_EQ(encrypted.entries(0).ciphertext(),
+            absl::StrCat("encrypted_1_", secret.SerializeAsString()));
+  EXPECT_EQ(encrypted.entries(0).metadata().hpke_plus_aead_data().key_id(),
+            "key_1");
+}
+
+TEST_F(FnTest, EmitEncryptedWithOnlyEncryptedAssociatedMetadata) {
+  Fn::FnContext fn_context(mock_context_, AssociatedMetadata());
+  BlobHeader secret;
+  secret.set_blob_id("secret");
+  fn_context.encrypted_associated_metadata(2).Pack(secret);
+  EXPECT_CALL(mock_context_, EncryptIntermediate(2, _)).WillOnce(&FakeEncrypt);
+  AssociatedMetadata emitted_metadata;
+  EXPECT_CALL(mock_context_, EmitEncrypted(0, _, _))
+      .WillOnce(
+          DoAll(SaveAssociatedMetadataArg<2>(&emitted_metadata), Return(true)));
+
+  EXPECT_TRUE(fn_context.EmitEncrypted(0, Session::KV("output_data")));
+  ASSERT_EQ(emitted_metadata.metadata_size(), 1);
+  EXPECT_EQ(GetEncryptedAssociatedMetadata(emitted_metadata).entries_size(), 1);
+}
+
+TEST_F(FnTest, EmitEncryptedEncryptsEachKeysMessages) {
+  Fn::FnContext fn_context(mock_context_, AssociatedMetadata());
+  BlobHeader header;
+  header.set_blob_id("header");
+  BlobMetadata blob_metadata;
+  blob_metadata.set_total_size_bytes(7);
+  fn_context.encrypted_associated_metadata(1).Pack(header);
+  fn_context.encrypted_associated_metadata(2).Pack(blob_metadata);
+  fn_context.encrypted_associated_metadata(2).Pack(header);
+  EXPECT_CALL(mock_context_, EncryptIntermediate(_, _))
+      .Times(3)
+      .WillRepeatedly(&FakeEncrypt);
+  AssociatedMetadata emitted_metadata;
+  EXPECT_CALL(mock_context_, EmitEncrypted(0, _, _))
+      .WillOnce(
+          DoAll(SaveAssociatedMetadataArg<2>(&emitted_metadata), Return(true)));
+
+  EXPECT_TRUE(fn_context.EmitEncrypted(0, Session::KV("output_data")));
+  EncryptedAssociatedMetadata encrypted =
+      GetEncryptedAssociatedMetadata(emitted_metadata);
+  ASSERT_EQ(encrypted.entries_size(), 3);
+  EXPECT_EQ(encrypted.entries(0).metadata().hpke_plus_aead_data().key_id(),
+            "key_1");
+  EXPECT_EQ(encrypted.entries(1).metadata().hpke_plus_aead_data().key_id(),
+            "key_2");
+  EXPECT_EQ(encrypted.entries(1).type_url(),
+            "type.googleapis.com/fcp.confidentialcompute.BlobMetadata");
+  EXPECT_EQ(encrypted.entries(2).metadata().hpke_plus_aead_data().key_id(),
+            "key_2");
+  EXPECT_EQ(encrypted.entries(2).type_url(),
+            "type.googleapis.com/fcp.confidentialcompute.BlobHeader");
+}
+
+TEST_F(FnTest, EmitEncryptedEncryptsMessagesAfreshForEachBlob) {
+  Fn::FnContext fn_context(mock_context_, AssociatedMetadata());
+  BlobHeader first;
+  first.set_blob_id("first");
+  fn_context.encrypted_associated_metadata(1).Pack(first);
+  BlobHeader second;
+  second.set_blob_id("second");
+  EXPECT_CALL(mock_context_, EncryptIntermediate(1, first.SerializeAsString()))
+      .Times(2)
+      .WillRepeatedly(&FakeEncrypt);
+  EXPECT_CALL(mock_context_, EncryptIntermediate(1, second.SerializeAsString()))
+      .WillOnce(&FakeEncrypt);
+  std::vector<AssociatedMetadata> emitted_metadata(3);
+  EXPECT_CALL(mock_context_, EmitEncrypted(0, _, _))
+      .WillOnce(DoAll(SaveAssociatedMetadataArg<2>(&emitted_metadata[0]),
+                      Return(true)))
+      .WillOnce(DoAll(SaveAssociatedMetadataArg<2>(&emitted_metadata[1]),
+                      Return(true)))
+      .WillOnce(DoAll(SaveAssociatedMetadataArg<2>(&emitted_metadata[2]),
+                      Return(true)));
+
+  // The same message is encrypted for each blob it's attached to, and later
+  // blobs get the current staged message.
+  EXPECT_TRUE(fn_context.EmitEncrypted(0, Session::KV("output_1")));
+  EXPECT_TRUE(fn_context.EmitEncrypted(0, Session::KV("output_2")));
+  fn_context.encrypted_associated_metadata(1).Pack(second);
+  EXPECT_TRUE(fn_context.EmitEncrypted(0, Session::KV("output_3")));
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_EQ(
+        GetEncryptedAssociatedMetadata(emitted_metadata[i]).entries_size(), 1);
+  }
+  EXPECT_EQ(GetEncryptedAssociatedMetadata(emitted_metadata[2])
+                .entries(0)
+                .ciphertext(),
+            absl::StrCat("encrypted_1_", second.SerializeAsString()));
+}
+
+TEST_F(FnTest, EmitEncryptedReplacesInputEncryptedAssociatedMetadata) {
+  AssociatedMetadata input_metadata;
+  EncryptedAssociatedMetadata input_encrypted;
+  input_encrypted.add_entries()->set_ciphertext("input_ciphertext");
+  input_metadata.add_metadata()->PackFrom(input_encrypted);
+  Fn::FnContext fn_context(mock_context_, std::move(input_metadata));
+  fn_context.encrypted_associated_metadata(1).Pack(BlobHeader());
+  EXPECT_CALL(mock_context_, EncryptIntermediate(1, _)).WillOnce(&FakeEncrypt);
+  AssociatedMetadata emitted_metadata;
+  EXPECT_CALL(mock_context_, EmitEncrypted(0, _, _))
+      .WillOnce(
+          DoAll(SaveAssociatedMetadataArg<2>(&emitted_metadata), Return(true)));
+
+  EXPECT_TRUE(fn_context.EmitEncrypted(0, Session::KV("output_data")));
+  EncryptedAssociatedMetadata encrypted =
+      GetEncryptedAssociatedMetadata(emitted_metadata);
+  ASSERT_EQ(encrypted.entries_size(), 1);
+  EXPECT_EQ(encrypted.entries(0).ciphertext(), "encrypted_1_");
+}
+
+TEST_F(FnTest, EmitEncryptedDropsInputEncryptedAssociatedMetadata) {
+  AssociatedMetadata input_metadata = CreateMetadata("blob_id", "key_id");
+  EncryptedAssociatedMetadata input_encrypted;
+  input_encrypted.add_entries()->set_ciphertext("input_ciphertext");
+  input_metadata.add_metadata()->PackFrom(input_encrypted);
+  Fn::FnContext fn_context(mock_context_, std::move(input_metadata));
+  AssociatedMetadata emitted_metadata;
+  EXPECT_CALL(mock_context_, EmitEncrypted(0, _, _))
+      .WillOnce(
+          DoAll(SaveAssociatedMetadataArg<2>(&emitted_metadata), Return(true)));
+
+  // Nothing is staged, but the input's EncryptedAssociatedMetadata still isn't
+  // passed through; the rest of the input's metadata is.
+  EXPECT_TRUE(fn_context.EmitEncrypted(0, Session::KV("output_data")));
+  ASSERT_EQ(emitted_metadata.metadata_size(), 1);
+  BlobHeader header;
+  ASSERT_TRUE(emitted_metadata.metadata(0).UnpackTo(&header));
+  EXPECT_EQ(header.blob_id(), "blob_id");
+}
+
+TEST_F(FnTest, EmitEncryptedWithOnlyInputEncryptedAssociatedMetadata) {
+  AssociatedMetadata input_metadata;
+  input_metadata.add_metadata()->PackFrom(EncryptedAssociatedMetadata());
+  Fn::FnContext fn_context(mock_context_, std::move(input_metadata));
+  // Without the input's EncryptedAssociatedMetadata there's no associated
+  // metadata left, so the blob is emitted without any.
+  EXPECT_CALL(mock_context_, EmitEncrypted(0, _)).WillOnce(Return(true));
+
+  EXPECT_TRUE(fn_context.EmitEncrypted(0, Session::KV("output_data")));
+}
+
+TEST_F(FnTest, EmitEncryptedFailsIfEncryptedAssociatedMetadataFails) {
+  Fn::FnContext fn_context(mock_context_, AssociatedMetadata());
+  fn_context.encrypted_associated_metadata(1).Pack(BlobHeader());
+  // E.g. the policy doesn't provide the key. Nothing is emitted (the
+  // StrictMock fails on any EmitEncrypted call).
+  EXPECT_CALL(mock_context_, EncryptIntermediate(1, _))
+      .WillOnce(
+          Return(absl::InvalidArgumentError("Invalid reencryption index 1")));
+
+  EXPECT_FALSE(fn_context.EmitEncrypted(0, Session::KV("output_data")));
+}
+
+TEST_F(FnTest, EmitEncryptedAfterClearEncryptedAssociatedMetadata) {
+  Fn::FnContext fn_context(mock_context_, AssociatedMetadata());
+  fn_context.encrypted_associated_metadata(1).Pack(BlobHeader());
+  fn_context.encrypted_associated_metadata(1).Clear();
   EXPECT_CALL(mock_context_, EmitEncrypted(0, _)).WillOnce(Return(true));
 
   EXPECT_TRUE(fn_context.EmitEncrypted(0, Session::KV("output_data")));

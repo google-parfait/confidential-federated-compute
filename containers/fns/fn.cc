@@ -27,6 +27,8 @@
 
 namespace confidential_federated_compute::fns {
 
+using ::fcp::confidentialcompute::AssociatedMetadata;
+using ::fcp::confidentialcompute::EncryptedAssociatedMetadata;
 using ::fcp::confidentialcompute::ProtectedMetadata;
 using ::fcp::confidentialcompute::WriteFinishedResponse;
 using ::fcp::confidentialcompute::WriteRequest;
@@ -55,11 +57,39 @@ bool Fn::FnContext::EmitEncrypted(int reencryption_key_index, Session::KV kv) {
     kv.data = std::string(
         BundleAny(protected_metadata_, absl::Cord(std::move(kv.data))));
   }
-  if (associated_metadata_.metadata_size() > 0) {
-    google::protobuf::Any associated_metadata;
-    associated_metadata.PackFrom(associated_metadata_);
-    return session_context_.EmitEncrypted(reencryption_key_index, std::move(kv),
-                                          std::move(associated_metadata));
+  // Encrypt the staged messages afresh for this blob, so that the same message
+  // attached to two blobs has different ciphertexts.
+  EncryptedAssociatedMetadata encrypted_associated_metadata;
+  for (const auto& [key_index, messages] : encrypted_associated_metadata_) {
+    for (const google::protobuf::Any& message : messages.metadata()) {
+      absl::StatusOr<Session::Context::EncryptedResult> encrypted =
+          session_context_.EncryptIntermediate(key_index, message.value());
+      if (!encrypted.ok()) {
+        LOG(ERROR) << "Failed to encrypt associated metadata "
+                   << message.type_url() << ": " << encrypted.status();
+        return false;
+      }
+      EncryptedAssociatedMetadata::Entry* entry =
+          encrypted_associated_metadata.add_entries();
+      entry->set_type_url(message.type_url());
+      entry->set_ciphertext(std::move(encrypted->ciphertext));
+      *entry->mutable_metadata() = std::move(encrypted->metadata);
+    }
+  }
+  // Any EncryptedAssociatedMetadata carried over from an input describes that
+  // input, not this output, so it's never passed through.
+  AssociatedMetadata associated_metadata = associated_metadata_;
+  FnContext::MetadataView<AssociatedMetadata> view(associated_metadata);
+  view.Remove<EncryptedAssociatedMetadata>();
+  if (encrypted_associated_metadata.entries_size() > 0) {
+    view.Pack(encrypted_associated_metadata);
+  }
+  if (associated_metadata.metadata_size() > 0) {
+    google::protobuf::Any packed_associated_metadata;
+    packed_associated_metadata.PackFrom(associated_metadata);
+    return session_context_.EmitEncrypted(
+        reencryption_key_index, std::move(kv),
+        std::move(packed_associated_metadata));
   }
   return session_context_.EmitEncrypted(reencryption_key_index, std::move(kv));
 }
