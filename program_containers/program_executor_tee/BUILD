@@ -114,6 +114,51 @@ cc_test(
 )
 
 cc_library(
+    name = "privacy_units",
+    srcs = ["privacy_units.cc"],
+    hdrs = ["privacy_units.h"],
+    visibility = [":__subpackages__"],
+    deps = [
+        "@com_google_absl//absl/container:flat_hash_map",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_protobuf//:any_cc_proto",
+        "@com_google_protobuf//:protobuf",
+        "@com_google_protobuf//:protobuf_lite",
+        "@com_google_protobuf//:timestamp_cc_proto",
+        "@confidential_federated_compute//containers:crypto",
+        "@federated_compute//fcp/protos/confidentialcompute:confidential_transform_cc_proto",
+        "@federated_compute//fcp/protos/confidentialcompute:construct_user_session_cc_proto",
+        "@federated_compute//fcp/protos/confidentialcompute:program_executor_tee_cc_proto",
+    ],
+)
+
+cc_test(
+    name = "privacy_units_test",
+    srcs = ["privacy_units_test.cc"],
+    deps = [
+        ":privacy_units",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_protobuf//:any_cc_proto",
+        "@com_google_protobuf//:protobuf",
+        "@com_google_protobuf//:protobuf_lite",
+        "@confidential_federated_compute//containers:crypto",
+        "@confidential_federated_compute//containers:crypto_test_utils",
+        "@federated_compute//fcp/confidentialcompute:crypto",
+        "@federated_compute//fcp/protos/confidentialcompute:blob_header_cc_proto",
+        "@federated_compute//fcp/protos/confidentialcompute:confidential_transform_cc_proto",
+        "@federated_compute//fcp/protos/confidentialcompute:construct_user_session_cc_proto",
+        "@federated_compute//fcp/protos/confidentialcompute:program_executor_tee_cc_proto",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
     name = "confidential_transform_server",
     srcs = ["confidential_transform_server.cc"],
     hdrs = ["confidential_transform_server.h"],
