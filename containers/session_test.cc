@@ -13,7 +13,11 @@
 // limitations under the License.
 #include "containers/session.h"
 
+#include <string>
+#include <vector>
+
 #include "absl/status/status_matchers.h"
+#include "absl/strings/string_view.h"
 #include "fcp/protos/confidentialcompute/confidential_transform.pb.h"
 #include "gmock/gmock.h"
 #include "google/protobuf/any.pb.h"
@@ -114,6 +118,68 @@ TEST(SessionTest, OkToCommitResponseTest) {
                              ElementsAre(
                                  RpcStatusIs(grpc::StatusCode::INVALID_ARGUMENT,
                                              "ignored")))))));
+}
+
+TEST(SessionTest, InvalidUtf8ToWriteFinishedResponseIsEscaped) {
+  WriteFinishedResponse response = ToWriteFinishedResponse(
+      absl::InvalidArgumentError("bad header: \xff\xfe\x01"));
+  EXPECT_EQ(response.status().code(), grpc::StatusCode::INVALID_ARGUMENT);
+  EXPECT_EQ(response.status().message(), "bad header: \\xff\\xfe\\x01");
+
+  // The response must round-trip through serialization.
+  std::string serialized;
+  ASSERT_TRUE(response.SerializeToString(&serialized));
+  WriteFinishedResponse parsed;
+  ASSERT_TRUE(parsed.ParseFromString(serialized));
+  EXPECT_EQ(parsed.status().message(), response.status().message());
+}
+
+TEST(SessionTest, InvalidUtf8ToSessionWriteFinishedResponseIsEscaped) {
+  SessionResponse response = ToSessionWriteFinishedResponse(
+      absl::InvalidArgumentError("bad header: \xc3"));
+  ASSERT_TRUE(response.has_write());
+  EXPECT_EQ(response.write().status().message(), "bad header: \\xc3");
+
+  std::string serialized;
+  ASSERT_TRUE(response.SerializeToString(&serialized));
+  SessionResponse parsed;
+  ASSERT_TRUE(parsed.ParseFromString(serialized));
+  EXPECT_EQ(parsed.write().status().message(), "bad header: \\xc3");
+}
+
+TEST(SessionTest, ValidUtf8ToWriteFinishedResponseIsUnchanged) {
+  // Valid multi-byte UTF-8, quotes, and newlines must not be escaped.
+  constexpr absl::string_view kMessage = "caf\xc3\xa9 \"quoted\"\nnext line";
+  WriteFinishedResponse response =
+      ToWriteFinishedResponse(absl::InvalidArgumentError(kMessage));
+  EXPECT_EQ(response.status().message(), kMessage);
+}
+
+TEST(SessionTest, InvalidUtf8ToCommitResponseIsEscaped) {
+  CommitResponse response = ToCommitResponse(
+      /*status=*/absl::InternalError("commit \x80"),
+      /*num_inputs_committed=*/1,
+      /*ignored_errors=*/
+      std::vector<absl::Status>{absl::InvalidArgumentError("ignored \xff"),
+                                absl::InvalidArgumentError("valid")});
+  EXPECT_THAT(
+      response,
+      AllOf(
+          Property(&CommitResponse::status,
+                   RpcStatusIs(grpc::StatusCode::INTERNAL, "commit \\x80")),
+          Property(&CommitResponse::stats,
+                   Property(&CommitResponse::CommitStats::ignored_errors,
+                            ElementsAre(
+                                RpcStatusIs(grpc::StatusCode::INVALID_ARGUMENT,
+                                            "ignored \\xff"),
+                                RpcStatusIs(grpc::StatusCode::INVALID_ARGUMENT,
+                                            "valid"))))));
+
+  std::string serialized;
+  ASSERT_TRUE(response.SerializeToString(&serialized));
+  CommitResponse parsed;
+  ASSERT_TRUE(parsed.ParseFromString(serialized));
+  EXPECT_EQ(parsed.stats().ignored_errors(0).message(), "ignored \\xff");
 }
 
 TEST(SessionKVTest, Construct) {
