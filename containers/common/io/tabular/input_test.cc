@@ -54,6 +54,7 @@ using ::google::protobuf::DynamicMessageFactory;
 using ::google::protobuf::FieldDescriptorProto;
 using ::google::protobuf::FileDescriptor;
 using ::google::protobuf::FileDescriptorProto;
+using ::google::protobuf::FileDescriptorSet;
 using ::google::protobuf::Message;
 using ::google::protobuf::Reflection;
 using ::tensorflow_federated::aggregation::CreateTestData;
@@ -749,6 +750,64 @@ TEST(CreateFromMessageCheckpointTest, InvalidProtoFails) {
 
   EXPECT_THAT(input_result.status(),
               StatusIs(absl::StatusCode::kInvalidArgument));
+}
+
+// Logged message descriptor sets are produced outside of this repository, by
+// whatever protoc the data owner builds with. This verifies that the bundled
+// protobuf runtime can build descriptors for the newest edition in use there.
+TEST(FileDescriptorSetMessageFactoryTest, SupportsEdition2026) {
+  const FileDescriptorSet file_descriptor_set = PARSE_TEXT_PROTO(R"pb(
+    file {
+      name: "edition_2026.proto"
+      package: "confidential_federated_compute.sql"
+      syntax: "editions"
+      edition: EDITION_2026
+      message_type {
+        name: "LoggedMessage"
+        field {
+          name: "int_col"
+          number: 1
+          type: TYPE_INT64
+          label: LABEL_OPTIONAL
+        }
+        field {
+          name: "string_col"
+          number: 2
+          type: TYPE_STRING
+          label: LABEL_OPTIONAL
+        }
+      }
+    }
+  )pb");
+
+  // Round-trip through the wire format, since the containers receive the
+  // descriptor set in serialized form.
+  FileDescriptorSet parsed_file_descriptor_set;
+  ASSERT_TRUE(parsed_file_descriptor_set.ParseFromString(
+      file_descriptor_set.SerializeAsString()));
+
+  auto message_factory = FileDescriptorSetMessageFactory::Create(
+      parsed_file_descriptor_set,
+      "confidential_federated_compute.sql.LoggedMessage");
+  ASSERT_THAT(message_factory, IsOk());
+
+  std::unique_ptr<Message> message = (*message_factory)->NewMessage();
+  ASSERT_NE(message, nullptr);
+  const Descriptor* descriptor = message->GetDescriptor();
+  const Reflection* reflection = message->GetReflection();
+  reflection->SetInt64(message.get(), descriptor->FindFieldByName("int_col"),
+                       42);
+  reflection->SetString(message.get(),
+                        descriptor->FindFieldByName("string_col"), "foo");
+
+  std::unique_ptr<Message> parsed_message = (*message_factory)->NewMessage();
+  ASSERT_TRUE(parsed_message->ParseFromString(message->SerializeAsString()));
+  EXPECT_EQ(reflection->GetInt64(*parsed_message,
+                                 descriptor->FindFieldByName("int_col")),
+            42);
+  EXPECT_EQ(reflection->GetString(*parsed_message,
+                                  descriptor->FindFieldByName("string_col")),
+            "foo");
 }
 
 }  // namespace

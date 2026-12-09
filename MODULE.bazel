@@ -31,7 +31,7 @@ bazel_dep(name = "grpc", version = "1.81.2", repo_name = "com_github_grpc_grpc")
 bazel_dep(name = "grpc-java", version = "1.82.0", repo_name = "io_grpc_grpc_java")
 bazel_dep(name = "oak")
 bazel_dep(name = "platforms", version = "1.1.0")
-bazel_dep(name = "protobuf", version = "33.6", repo_name = "com_google_protobuf")
+bazel_dep(name = "protobuf", version = "36.2", repo_name = "com_google_protobuf")
 bazel_dep(name = "pybind11_bazel", version = "3.0.0")
 bazel_dep(name = "rules_cc", version = "0.2.28")
 bazel_dep(name = "rules_java", version = "9.9.0")
@@ -107,10 +107,22 @@ archive_override(
     urls = ["https://github.com/project-oak/oak/archive/deb0d036a6cfe9036b9ee17418ff89f47c14d68d.tar.gz"],
 )
 
-single_version_override(
+archive_override(
     module_name = "protobuf",
-    patches = ["//third_party/protobuf:option_interpreter.patch"],
-    version = "33.6",
+    # protobuf 33.6 does not know Edition 2026 and fails to build such
+    # descriptors, which the containers in this module can receive as logged
+    # message descriptor sets. This is the same release archive that
+    # containers/willow uses. Modules that depend on this one and still pin
+    # protobuf 33.6 (e.g. for @org_tensorflow/@xla) keep their own override.
+    integrity = "sha256-nORMOJDuk/j0A9shmOvXEfz4vq49E/GKNvW8FFh0j0A=",
+    patch_strip = 1,
+    patches = [
+        "//third_party/protobuf:option_interpreter_36.patch",
+        "//third_party/protobuf:syn_36.patch",
+        "//third_party/protobuf:crate_universe_36.patch",
+    ],
+    strip_prefix = "protobuf-36.2",
+    urls = ["https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protobuf-36.2.bazel.tar.gz"],
 )
 
 single_version_override(

@@ -1,0 +1,26 @@
+# Copy of containers/willow/third_party/protobuf/syn.patch for the other
+# modules on protobuf 36.2. Apply with patch_strip = 1.
+#
+# Why this patch is needed:
+#   Protobuf's `@crate_index//:syn` target is declared in `MODULE.bazel`
+#   without `features = ["full"]`, whereas `//rust/protobuf_macros` uses `syn`
+#   syntax-tree APIs (`ExprArray`, `ExprStruct`, `Stmt`, `Type`, etc.) that
+#   require `syn`'s `full` feature.
+#
+# What it does:
+#   Adds `features = ["full"]` to `crate.spec(package = "syn")` in protobuf's
+#   `MODULE.bazel`.
+#
+# When it can be removed:
+#   Once upstream protobuf adds `features = ["full"]` to its `syn` `crate.spec`
+#   in `MODULE.bazel`.
+diff --git a/MODULE.bazel b/MODULE.bazel
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -213,5 +213,6 @@
+ crate.spec(
+     package = "syn",
+     version = "2",
++    features = ["full"],
+ )
+ crate.from_specs()
