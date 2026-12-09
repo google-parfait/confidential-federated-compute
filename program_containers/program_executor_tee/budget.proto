@@ -16,21 +16,45 @@ syntax = "proto3";
 
 package confidential_federated_compute.program_executor_tee;
 
+import "containers/common/time_budget/budget.proto";
+
 // BudgetState represents the budget maintained by the program executor
 // containers for a given logical pipeline name.
 message BudgetState {
   // A strictly increasing counter to ensure that the state changes between
   // releases.
   uint32 counter = 2;
-  // A recovery info blob id. Recovery is permitted from the corresponding
-  // recovery info value as well as any more recent recovery info values that
-  // can be traced back to this one. If a program supports recovery,
-  // unencrypted results should always be released in conjunction with an
-  // update to this value in order to prevent replay attacks. If a program
-  // does not support recovery, this field will not be set.
-  optional bytes recovery_blob_id = 3;
+
+  oneof state {
+    // Used by programs whose inputs are uploads. Stores a recovery info blob
+    // id. Recovery is permitted from the corresponding recovery info value as
+    // well as any more recent recovery info values that can be traced back to
+    // this one. If a program supports recovery, unencrypted results should
+    // always be released in conjunction with an update to this value in order
+    // to prevent replay attacks. If a program does not support recovery, this
+    // field will not be set.
+    bytes recovery_blob_id = 3;
+
+    // Used by programs whose inputs are sessionized data.
+    SessionizedState sessionized = 4;
+  }
 
   reserved 1;
+}
+
+// The state of a program over sessionized data, which may be run repeatedly
+// over different time windows of the same logical pipeline.
+message SessionizedState {
+  // The time-based budget shared with other containers. Minutes not covered by
+  // an interval have the full budget (the policy's access budget), and each
+  // run whose window covers a minute decrements it.
+  .confidential_federated_compute.BudgetState.TimeBudgetState time_budget = 1;
+
+  // The recovery info blob id of the most recent run that released results,
+  // with the same meaning as `BudgetState.recovery_blob_id`. Each run's first
+  // release replaces it, so only the most recent run can be resumed. Not set if
+  // that run doesn't support recovery.
+  optional bytes recovery_blob_id = 2;
 }
 
 // RecoveryInfo contains information about a recovery value.
@@ -42,4 +66,15 @@ message RecoveryInfo {
   // If no BudgetState has been committed to KMS yet, this field will not be
   // set.
   optional bytes committed_blob_id = 2;
+
+  // Only used by programs over sessionized data. The time window, in seconds
+  // since the epoch, of the run that saved this recovery value. A recovery
+  // value may only be restored by a run with the same window.
+  uint64 window_start_seconds = 3;
+  uint64 window_end_seconds = 4;
+
+  // Only used by programs over sessionized data. Whether the run had already
+  // spent the budget for its window when it saved this recovery value, i.e.
+  // whether it had released results.
+  bool budget_spent = 5;
 }
