@@ -16,84 +16,27 @@ syntax = "proto3";
 
 package apps.willow.reputable_decryptor.service;
 
-import "willow/proto/shell/ciphertexts.proto";
+import "willow/proto/willow/aggregation_config.proto";
 import "willow/proto/willow/messages.proto";
-import "willow/proto/zk/proofs.proto";
 
 option java_multiple_files = true;
 option java_outer_classname = "ReputableDecryptorProto";
 
-// Request message for creating a setup contribution.
-message CreateSetupContributionRequest {
-  string key_id = 1;
-}
-
-// Response message containing the SetupContribution.
-message CreateSetupContributionResponse {
-  secure_aggregation.willow.SetupContribution setup_contribution = 1;
-}
-
-// Request message to handle a partial decryption.
-message HandlePartialDecryptionRequest {
-  string key_id = 1;
-  secure_aggregation.willow.PartialDecryptionRequest partial_decryption_request = 2;
-}
-
-// Response message containing the partial decryption response.
-message HandlePartialDecryptionResponse {
-  secure_aggregation.willow.PartialDecryptionResponse partial_decryption_response = 1;
-}
-
-// Request message to verify and aggregate key contributions.
-message VerifyAndAggregateKeyContributionsRequest {
-  string key_id = 1;
-  secure_aggregation.willow.VerifyKeyContributionsRequest verify_key_contributions_request = 2;
-}
-
-// Response message containing the aggregated public key.
-message VerifyAndAggregateKeyContributionsResponse {
-  secure_aggregation.willow.ShellAhePublicKey public_key = 1;
-}
-
-// Error status.
-message ReputableDecryptorStatus {
-  int32 code = 1;
-  string message = 2;
-}
-
-// ReputableDecryptorRequest combines individual request messages and is used
-// by the replicated/wrapped implementation of the ReputableDecryptor.
-message ReputableDecryptorRequest {
-  oneof msg {
-    CreateSetupContributionRequest create_setup_contribution = 1;
-    HandlePartialDecryptionRequest handle_partial_decryption = 2;
-    VerifyAndAggregateKeyContributionsRequest
-        verify_and_aggregate_key_contributions = 3;
-  }
-}
-
-// ReputableDecryptorResponse combines individual response messages and is used
-// by the replicated/wrapped implementation of the ReputableDecryptor.
-message ReputableDecryptorResponse {
-  oneof msg {
-    CreateSetupContributionResponse create_setup_contribution = 1;
-    HandlePartialDecryptionResponse handle_partial_decryption = 2;
-    VerifyAndAggregateKeyContributionsResponse
-        verify_and_aggregate_key_contributions = 3;
-    ReputableDecryptorStatus error = 4;
-  }
-}
-
 message KeyStateSnapshot {
-  // The unique ID of the key being saved.
-  string key_id = 1;
-  
-  // The internal state of the decryptor.
+  // The unique ID of the key being saved (raw bytes from
+  // AggregationConfigProto.key_id).
+  bytes key_id = 1;
+
+  // The internal state of the decryptor (compact PRNG seed).
   bytes decryptor_state = 2;
-  
-  // The sequential order the key was created, relative to other keys.  Used for
+
+  // The sequential order the key was created, relative to other keys. Used for
   // eviction purposes.
   int64 sequential_order = 3;
+
+  // The session AggregationConfigProto used to initialize the decryptor for
+  // this key.
+  secure_aggregation.willow.AggregationConfigProto aggregation_config = 4;
 }
 
 // Snapshot format for the state of the Reputable Decryptor.
@@ -109,18 +52,19 @@ message ReputableDecryptorEvent {
 }
 
 message SetupEvent {
-  string key_id = 1;
+  bytes key_id = 1;
   bytes prng_seed = 2;
+  secure_aggregation.willow.AggregationConfigProto aggregation_config = 3;
 }
 
 message DecryptionEvent {
-  string key_id = 1;
+  bytes key_id = 1;
   secure_aggregation.willow.PartialDecryptionRequest partial_decryption_request = 2;
 }
 
 message ReputableDecryptorConfig {
+  // Deprecated: per-session max_number_of_decryptors now comes from
+  // AggregationConfigProto. Kept for config wire compatibility.
   int32 max_number_of_decryptors = 1;
   int32 max_number_of_keys = 2;
 }
-
-

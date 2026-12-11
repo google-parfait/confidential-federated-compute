@@ -34,8 +34,9 @@ use willow_committee_selector_service::apps::willow::committee_selector::service
 };
 use willow_reputable_decryptor_service::actor::ReputableDecryptorActor;
 use willow_reputable_decryptor_service::apps::willow::reputable_decryptor::service::{
-    ReputableDecryptorConfig, ReputableDecryptorEvent, ReputableDecryptorResponse,
+    ReputableDecryptorConfig, ReputableDecryptorEvent,
 };
+use willow_reputable_decryptor_service::secure_aggregation::willow::ReputableDecryptorResponse;
 
 // Include generated multi_decryptor proto
 #[allow(clippy::all)]

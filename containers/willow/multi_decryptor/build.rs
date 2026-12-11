@@ -63,6 +63,11 @@ fn main() -> Result<()> {
                     ".apps.willow.reputable_decryptor.service",
                     "::willow_reputable_decryptor_service::apps::willow::reputable_decryptor::service",
                 ),
+                ExternPath::new(
+                    ".secure_aggregation.willow",
+                    "::willow_reputable_decryptor_service::secure_aggregation::willow",
+                ),
+                ExternPath::new(".rlwe", "::willow_reputable_decryptor_service::rlwe"),
             ],
             bytes: vec![".apps.willow.multi_decryptor.service.MultiDecryptorSnapshot".to_string()],
             ..Default::default()

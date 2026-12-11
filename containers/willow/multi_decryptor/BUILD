@@ -32,10 +32,10 @@ cargo_build_script(
     srcs = ["build.rs"],
     build_script_env = {
         "PROTOC": "$(execpath @com_google_protobuf//:protoc)",
-        "COMMITTEE_SELECTOR_PROTO_FILE": "$(location //committee_selector:proto/willow_committee_selector.proto)",
-        "REPUTABLE_DECRYPTOR_PROTO_FILE": "$(location //reputable_decryptor:proto/willow_reputable_decryptor.proto)",
-        "SECURE_AGGREGATION_PROTO_PATH": "$(location @secure_aggregation//willow/proto/shell:ciphertexts.proto)",
-        "SHELL_ENCRYPTION_PROTO_PATH": "$(location @shell-encryption//shell_encryption/rns:rns_serialization.proto)",
+        "COMMITTEE_SELECTOR_PROTO_FILE": "$(execpath //committee_selector:proto/willow_committee_selector.proto)",
+        "REPUTABLE_DECRYPTOR_PROTO_FILE": "$(execpath //reputable_decryptor:proto/willow_reputable_decryptor.proto)",
+        "SECURE_AGGREGATION_PROTO_PATH": "$(execpath @secure_aggregation//willow/proto/shell:ciphertexts.proto)",
+        "SHELL_ENCRYPTION_PROTO_PATH": "$(execpath @shell-encryption//shell_encryption/rns:rns_serialization.proto)",
     },
     data = [
         "proto/multi_decryptor.proto",
@@ -47,6 +47,7 @@ cargo_build_script(
         "@secure_aggregation//willow/proto/shell:parameters.proto",
         "@secure_aggregation//willow/proto/willow:aggregation_config.proto",
         "@secure_aggregation//willow/proto/willow:messages.proto",
+        "@secure_aggregation//willow/proto/willow:reputable_decryptor.proto",
         "@secure_aggregation//willow/proto/zk:proofs.proto",
         "@shell-encryption//shell_encryption:serialization.proto",
         "@shell-encryption//shell_encryption/rns:rns_serialization.proto",
@@ -80,8 +81,8 @@ rust_binary(
         "//multi_decryptor/reference_values",
     ],
     rustc_env = {
-        "INSECURE_REFERENCE_VALUES": "$(location :insecure_reference_values)",
-        "REFERENCE_VALUES": "$(location //multi_decryptor/reference_values)",
+        "INSECURE_REFERENCE_VALUES": "$(execpath :insecure_reference_values)",
+        "REFERENCE_VALUES": "$(execpath //multi_decryptor/reference_values)",
     },
     deps = [
         ":willow_multi_decryptor",

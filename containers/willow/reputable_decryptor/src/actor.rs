@@ -13,20 +13,22 @@
 // limitations under the License.
 
 use crate::apps::willow::reputable_decryptor::service::{
-    CreateSetupContributionRequest, CreateSetupContributionResponse, DecryptionEvent,
-    HandlePartialDecryptionRequest, HandlePartialDecryptionResponse, ReputableDecryptorConfig,
-    ReputableDecryptorEvent, ReputableDecryptorRequest, ReputableDecryptorResponse,
-    ReputableDecryptorSnapshot, ReputableDecryptorStatus, SetupEvent,
-    VerifyAndAggregateKeyContributionsRequest, VerifyAndAggregateKeyContributionsResponse,
-    reputable_decryptor_event, reputable_decryptor_request, reputable_decryptor_response,
+    DecryptionEvent, ReputableDecryptorConfig, ReputableDecryptorEvent, ReputableDecryptorSnapshot,
+    SetupEvent, reputable_decryptor_event,
 };
 use crate::decryptor::{ReputableDecryptorState, convert_from_prost, convert_to_prost};
+use crate::secure_aggregation::willow::{
+    AggregationConfigProto, CreateSetupContributionRequest, PartialDecryptionRequest,
+    ReputableDecryptorRequest, ReputableDecryptorResponse, ReputableDecryptorStatus,
+    SetupContribution, VerifyKeyContributionsRequest, reputable_decryptor_request,
+    reputable_decryptor_response,
+};
 use ahe_traits::AheBase;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
-use decryptor_traits::{SecureAggregationBaseMultiDecryptor, SecureAggregationReputableDecryptor};
+use decryptor::{Decryptor, DecryptorState};
 use micro_rpc::StatusCode;
 use oak_proto_rust::oak::attestation::v1::{
     ApplicationLayerReferenceValues, BinaryReferenceValue, InsecureReferenceValues,
@@ -45,14 +47,12 @@ use tcp_runtime::model::{
     Actor, ActorCommand, ActorContext, ActorError, ActorEvent, ActorEventContext, CommandOutcome,
     EventOutcome,
 };
-use willow_v1_decryptor::WillowV1Decryptor;
 
 /// Replicated system actor wrapping the `ReputableDecryptor` for safe
 /// deployment inside TCP enclaves.
 pub struct ReputableDecryptorActor {
     reference_values: ReferenceValues,
     context: Option<Box<dyn ActorContext>>,
-    max_number_of_decryptors: usize,
     state: ReputableDecryptorState,
 }
 
@@ -102,7 +102,6 @@ impl ReputableDecryptorActor {
         ReputableDecryptorActor {
             reference_values,
             context: None,
-            max_number_of_decryptors: 0,
             state: ReputableDecryptorState::default(),
         }
     }
@@ -147,42 +146,61 @@ impl ReputableDecryptorActor {
 
     fn create_willow_multi_decryptor(
         &self,
-        _key_id: Vec<u8>,
+        agg_config: &AggregationConfigProto,
         seed: &[u8],
-    ) -> WillowV1Decryptor<ShellVahe> {
-        let config =
-            shell_parameters::create_shell_ahe_config(self.max_number_of_decryptors as i64)
-                .expect("failed to create Shell AHE config");
-        let vahe = Rc::new(
-            ShellVahe::new(config, b"willow_reputable_decryptor")
-                .expect("failed to initialize ShellVahe"),
-        );
-        let prng_seed = shell_prng_seed_from_bytes(seed).unwrap();
+    ) -> Result<Decryptor<ShellVahe>, (StatusCode, String)> {
+        let ahe_config =
+            shell_parameters::create_shell_ahe_config(agg_config.max_number_of_decryptors)
+                .map_err(|e| {
+                    (
+                        StatusCode::InvalidArgument,
+                        format!("failed to create Shell AHE config: {:?}", e),
+                    )
+                })?;
+        let vahe = Rc::new(ShellVahe::new(ahe_config, &agg_config.key_id).map_err(|e| {
+            (StatusCode::Internal, format!("failed to initialize ShellVahe: {:?}", e))
+        })?);
+        let prng_seed = shell_prng_seed_from_bytes(seed)
+            .map_err(|e| (StatusCode::Internal, format!("failed to derive PRNG seed: {:?}", e)))?;
         let prng = core::cell::RefCell::new(
             <<ShellVahe as ahe_traits::AheBase>::Rng as prng_traits::SecurePrng>::create(
                 &prng_seed,
             )
-            .expect("failed to create prng"),
+            .map_err(|e| (StatusCode::Internal, format!("failed to create prng: {:?}", e)))?,
         );
-        WillowV1Decryptor { vahe, prng }
+        Ok(Decryptor { vahe, prng })
     }
 
     /// Helper to dynamically and deterministically generate a setup
     /// contribution (containing public key share and ZK relation proof) on
-    /// the fly from a compact stored PRNG seed.
+    /// the fly from a compact stored PRNG seed and session
+    /// `AggregationConfigProto`.
     ///
     /// This is used both to fulfill duplicate/idempotent client requests and by
     /// the leader replica when committing a setup event.
     fn generate_setup_contribution(
         &self,
-        key_id: Vec<u8>,
+        agg_config: &AggregationConfigProto,
         prng_seed: &[u8],
-    ) -> Result<crate::secure_aggregation::willow::SetupContribution, StatusError> {
-        let decryptor = self.create_willow_multi_decryptor(key_id, prng_seed);
-        let mut decryptor_state = willow_v1_decryptor::DecryptorState::default();
-        let setup_contrib = decryptor.create_setup_contribution(&mut decryptor_state)?;
-        let pb_proto = setup_contrib.to_proto(&decryptor)?;
-        convert_to_prost(&pb_proto)
+    ) -> Result<SetupContribution, (StatusCode, String)> {
+        let decryptor = self.create_willow_multi_decryptor(agg_config, prng_seed)?;
+        let mut decryptor_state = DecryptorState::default();
+        let setup_contrib =
+            decryptor.create_setup_contribution(&mut decryptor_state).map_err(|e| {
+                (StatusCode::Internal, format!("failed to create setup contribution: {:?}", e))
+            })?;
+        let pb_proto = setup_contrib.to_proto(&decryptor).map_err(|e| {
+            (
+                StatusCode::Internal,
+                format!("failed to convert setup contribution to proto: {:?}", e),
+            )
+        })?;
+        convert_to_prost(&pb_proto).map_err(|e| {
+            (
+                StatusCode::Internal,
+                format!("failed to convert setup contribution to prost: {:?}", e),
+            )
+        })
     }
 
     fn process_create_setup_contribution_command(
@@ -190,37 +208,49 @@ impl ReputableDecryptorActor {
         correlation_id: u64,
         req: CreateSetupContributionRequest,
     ) -> Result<CommandOutcome, ActorError> {
-        let key_id = &req.key_id;
-        if key_id.is_empty() {
+        let agg_config = match extract_aggregation_config(&req.aggregation_config) {
+            Ok(cfg) => cfg,
+            Err((code, msg)) => return self.command_err(correlation_id, code as i32, msg),
+        };
+
+        // Validate AHE parameters before emitting a Raft event.
+        if let Err(e) =
+            shell_parameters::create_shell_ahe_config(agg_config.max_number_of_decryptors)
+        {
             return self.command_err(
                 correlation_id,
                 StatusCode::InvalidArgument as i32,
-                "missing key_id field".to_string(),
+                format!("invalid aggregation_config: {:?}", e),
             );
         }
 
-        // Return on-demand regenerated contribution if we already have the seed.
+        let key_id = &agg_config.key_id;
+
+        // Return on-demand regenerated contribution if we already have the
+        // seed.
         if let Some(state) = self.state.decryptor_states.get(key_id) {
-            match self.generate_setup_contribution(key_id.as_bytes().to_vec(), &state.prng_seed) {
+            if !aggregation_configs_match(&state.aggregation_config, agg_config) {
+                return self.command_err(
+                    correlation_id,
+                    StatusCode::InvalidArgument as i32,
+                    format!(
+                        "aggregation_config does not match existing key_id {}",
+                        format_key_id(key_id)
+                    ),
+                );
+            }
+            match self.generate_setup_contribution(&state.aggregation_config, &state.prng_seed) {
                 Ok(prost_contrib) => {
                     return Ok(CommandOutcome::with_command(ActorCommand::with_header(
                         correlation_id,
                         &ReputableDecryptorResponse {
                             msg: Some(reputable_decryptor_response::Msg::CreateSetupContribution(
-                                CreateSetupContributionResponse {
-                                    setup_contribution: Some(prost_contrib),
-                                },
+                                prost_contrib,
                             )),
                         },
                     )));
                 }
-                Err(e) => {
-                    return self.command_err(
-                        correlation_id,
-                        StatusCode::Internal as i32,
-                        format!("failed to regenerate setup contribution for {}: {:?}", key_id, e),
-                    );
-                }
+                Err((code, msg)) => return self.command_err(correlation_id, code as i32, msg),
             }
         }
 
@@ -231,6 +261,7 @@ impl ReputableDecryptorActor {
             event: Some(reputable_decryptor_event::Event::SetupEvent(SetupEvent {
                 key_id: key_id.clone(),
                 prng_seed,
+                aggregation_config: Some(agg_config.clone()),
             })),
         };
 
@@ -243,41 +274,53 @@ impl ReputableDecryptorActor {
         correlation_id: u64,
         event: SetupEvent,
     ) -> Result<EventOutcome, ActorError> {
-        let key_id = &event.key_id;
+        let Some(agg_config) = event.aggregation_config else {
+            if context.owned {
+                return self.event_err(
+                    correlation_id,
+                    StatusCode::Internal as i32,
+                    "missing aggregation_config in SetupEvent".to_string(),
+                );
+            }
+            return Ok(EventOutcome::with_none());
+        };
 
-        // All consensus replicas persist ONLY the 32-byte seed in their state, avoiding
-        // the overhead of replicating or storing large polynomial-based keys.
-        let (key_state, _) = self.state.get_or_insert_key_state(key_id, event.prng_seed.clone());
+        // All consensus replicas persist ONLY the 32-byte seed and session
+        // AggregationConfigProto in their state, avoiding the overhead of
+        // replicating or storing large polynomial-based keys.
+        let (key_state, _) = self.state.get_or_insert_key_state(
+            &event.key_id,
+            event.prng_seed.clone(),
+            agg_config.clone(),
+        );
 
-        // Only the leader replica (context.owned is true) needs to generate the key
-        // pair on the fly to return the response to the client.
+        // Only the leader replica (context.owned is true) needs to generate the
+        // key pair on the fly to return the response to the client.
         if !context.owned {
             return Ok(EventOutcome::with_none());
         }
 
         let seed = key_state.prng_seed.clone();
-        let run = || -> Result<ReputableDecryptorResponse, (StatusCode, String)> {
-            let prost_contrib = self
-                .generate_setup_contribution(key_id.as_bytes().to_vec(), &seed)
-                .map_err(|e| {
-                    (
-                        StatusCode::Internal,
-                        format!(
-                            "failed to convert setup contribution to prost for {}: {:?}",
-                            key_id, e
-                        ),
-                    )
-                })?;
-            Ok(ReputableDecryptorResponse {
-                msg: Some(reputable_decryptor_response::Msg::CreateSetupContribution(
-                    CreateSetupContributionResponse { setup_contribution: Some(prost_contrib) },
-                )),
-            })
-        };
-        match run() {
-            Ok(resp) => {
-                Ok(EventOutcome::with_command(ActorCommand::with_header(correlation_id, &resp)))
-            }
+        let stored_config = key_state.aggregation_config.clone();
+        if !aggregation_configs_match(&stored_config, &agg_config) {
+            return self.event_err(
+                correlation_id,
+                StatusCode::InvalidArgument as i32,
+                format!(
+                    "aggregation_config does not match stored key_id {}",
+                    format_key_id(&event.key_id)
+                ),
+            );
+        }
+        match self.generate_setup_contribution(&stored_config, &seed) {
+            Ok(prost_contrib) => Ok(EventOutcome::with_command(ActorCommand::with_header(
+                correlation_id,
+                &ReputableDecryptorResponse {
+                    msg: Some(reputable_decryptor_response::Msg::CreateSetupContribution(
+                        prost_contrib,
+                    )),
+                },
+            ))),
             Err((code, msg)) => self.event_err(correlation_id, code as i32, msg),
         }
     }
@@ -285,37 +328,45 @@ impl ReputableDecryptorActor {
     fn process_handle_partial_decryption_request_command(
         &mut self,
         correlation_id: u64,
-        req: HandlePartialDecryptionRequest,
+        req: PartialDecryptionRequest,
     ) -> Result<CommandOutcome, ActorError> {
-        let key_id = &req.key_id;
-        if key_id.is_empty() {
+        let agg_config = match extract_aggregation_config(&req.aggregation_config) {
+            Ok(cfg) => cfg,
+            Err((code, msg)) => return self.command_err(correlation_id, code as i32, msg),
+        };
+
+        if req.partial_dec_ciphertext.is_none() {
             return self.command_err(
                 correlation_id,
                 StatusCode::InvalidArgument as i32,
-                "missing key_id field".to_string(),
+                "missing partial_dec_ciphertext field".to_string(),
             );
         }
 
-        if !self.state.decryptor_states.contains_key(key_id) {
+        let key_id = &agg_config.key_id;
+        let Some(state) = self.state.decryptor_states.get(key_id) else {
             return self.command_err(
                 correlation_id,
                 StatusCode::FailedPrecondition as i32,
-                format!("key_id {} not found", key_id),
+                format!("key_id {} not found", format_key_id(key_id)),
             );
-        }
+        };
 
-        let Some(partial_decryption_request) = req.partial_decryption_request else {
+        if !aggregation_configs_match(&state.aggregation_config, agg_config) {
             return self.command_err(
                 correlation_id,
                 StatusCode::InvalidArgument as i32,
-                "missing partial_decryption_request field".to_string(),
+                format!(
+                    "aggregation_config does not match stored key_id {}",
+                    format_key_id(key_id)
+                ),
             );
-        };
+        }
 
         let event = ReputableDecryptorEvent {
             event: Some(reputable_decryptor_event::Event::DecryptionEvent(DecryptionEvent {
                 key_id: key_id.clone(),
-                partial_decryption_request: Some(partial_decryption_request),
+                partial_decryption_request: Some(req),
             })),
         };
 
@@ -337,7 +388,10 @@ impl ReputableDecryptorActor {
                     return self.event_err(
                         correlation_id,
                         StatusCode::FailedPrecondition as i32,
-                        format!("key_id {} not found or already used for decryption", key_id),
+                        format!(
+                            "key_id {} not found or already used for decryption",
+                            format_key_id(key_id)
+                        ),
                     );
                 }
                 return Ok(EventOutcome::with_none());
@@ -360,8 +414,10 @@ impl ReputableDecryptorActor {
                         format!("failed to convert partial decryption request from prost: {:?}", e),
                     )
                 })?;
-            let key_id_bytes = key_id.as_bytes().to_vec();
-            let decryptor = self.create_willow_multi_decryptor(key_id_bytes, &key_state.prng_seed);
+            let decryptor = self.create_willow_multi_decryptor(
+                &key_state.aggregation_config,
+                &key_state.prng_seed,
+            )?;
             let high_level_req =
                 messages::PartialDecryptionRequest::<ShellVahe>::from_proto(req_msg_pb, &decryptor)
                     .map_err(|e| {
@@ -373,7 +429,7 @@ impl ReputableDecryptorActor {
                             ),
                         )
                     })?;
-            let mut decryptor_state = willow_v1_decryptor::DecryptorState::default();
+            let mut decryptor_state = DecryptorState::default();
             decryptor.create_setup_contribution(&mut decryptor_state).map_err(|e| {
                 (StatusCode::Internal, format!("failed to regenerate setup contribution: {:?}", e))
             })?;
@@ -396,10 +452,8 @@ impl ReputableDecryptorActor {
                 (StatusCode::Internal, format!("failed to convert response to prost: {:?}", e))
             })?;
             Ok(ReputableDecryptorResponse {
-                msg: Some(reputable_decryptor_response::Msg::HandlePartialDecryption(
-                    HandlePartialDecryptionResponse {
-                        partial_decryption_response: Some(prost_response),
-                    },
+                msg: Some(reputable_decryptor_response::Msg::HandlePartialDecryptionRequest(
+                    prost_response,
                 )),
             })
         };
@@ -414,31 +468,30 @@ impl ReputableDecryptorActor {
     fn process_verify_and_aggregate_key_contributions_command(
         &mut self,
         correlation_id: u64,
-        req: VerifyAndAggregateKeyContributionsRequest,
+        req: VerifyKeyContributionsRequest,
     ) -> Result<CommandOutcome, ActorError> {
-        let key_id = &req.key_id;
-        if key_id.is_empty() {
-            return self.command_err(
-                correlation_id,
-                StatusCode::InvalidArgument as i32,
-                "missing key_id field".to_string(),
-            );
-        }
-
         let run = || -> Result<ReputableDecryptorResponse, (StatusCode, String)> {
-            let inner_req = req.verify_key_contributions_request.as_ref().ok_or((
-                StatusCode::InvalidArgument,
-                "missing verify_key_contributions_request field".to_string(),
-            ))?;
-            let state = self
-                .state
-                .decryptor_states
-                .get(key_id)
-                .ok_or((StatusCode::FailedPrecondition, format!("key_id {} not found", key_id)))?;
-            let key_id_bytes = key_id.as_bytes().to_vec();
-            let decryptor = self.create_willow_multi_decryptor(key_id_bytes, &state.prng_seed);
+            let agg_config = extract_aggregation_config(&req.aggregation_config)?;
+            let key_id = &agg_config.key_id;
+            let state = self.state.decryptor_states.get(key_id).ok_or_else(|| {
+                (
+                    StatusCode::FailedPrecondition,
+                    format!("key_id {} not found", format_key_id(key_id)),
+                )
+            })?;
+            if !aggregation_configs_match(&state.aggregation_config, agg_config) {
+                return Err((
+                    StatusCode::InvalidArgument,
+                    format!(
+                        "aggregation_config does not match stored key_id {}",
+                        format_key_id(key_id)
+                    ),
+                ));
+            }
+            let decryptor =
+                self.create_willow_multi_decryptor(&state.aggregation_config, &state.prng_seed)?;
             let inner_req_pb: messages_rust_proto::VerifyKeyContributionsRequest =
-                convert_from_prost(inner_req).map_err(|e| {
+                convert_from_prost(&req).map_err(|e| {
                     (
                         StatusCode::InvalidArgument,
                         format!(
@@ -479,7 +532,7 @@ impl ReputableDecryptorActor {
             })?;
             Ok(ReputableDecryptorResponse {
                 msg: Some(reputable_decryptor_response::Msg::VerifyAndAggregateKeyContributions(
-                    VerifyAndAggregateKeyContributionsResponse { public_key: Some(prost_pk) },
+                    prost_pk,
                 )),
             })
         };
@@ -498,8 +551,12 @@ impl Actor for ReputableDecryptorActor {
         self.context = Some(context);
         let config = ReputableDecryptorConfig::decode(self.get_context().config().as_ref())
             .map_err(|_| ActorError::ConfigLoading)?;
-        self.max_number_of_decryptors = config.max_number_of_decryptors as usize;
-        self.state.max_number_of_decryptor_states = config.max_number_of_keys as usize;
+        if config.max_number_of_keys < 0 {
+            return Err(ActorError::ConfigLoading);
+        }
+        if config.max_number_of_keys > 0 {
+            self.state.max_number_of_decryptor_states = config.max_number_of_keys as usize;
+        }
         Ok(())
     }
 
@@ -561,8 +618,7 @@ impl Actor for ReputableDecryptorActor {
             Some(reputable_decryptor_request::Msg::CreateSetupContribution(req)) => {
                 self.process_create_setup_contribution_command(command.correlation_id, req)
             }
-
-            Some(reputable_decryptor_request::Msg::HandlePartialDecryption(req)) => {
+            Some(reputable_decryptor_request::Msg::HandlePartialDecryptionRequest(req)) => {
                 self.process_handle_partial_decryption_request_command(command.correlation_id, req)
             }
             Some(reputable_decryptor_request::Msg::VerifyAndAggregateKeyContributions(req)) => self
@@ -610,7 +666,6 @@ impl Actor for ReputableDecryptorActor {
             Some(reputable_decryptor_event::Event::DecryptionEvent(e)) => {
                 self.process_handle_partial_decryption_event(context, event.correlation_id, e)
             }
-
             _ => {
                 warn!(
                     self.get_context().logger(),
@@ -630,14 +685,63 @@ impl Actor for ReputableDecryptorActor {
     }
 }
 
+fn extract_aggregation_config(
+    config: &Option<AggregationConfigProto>,
+) -> Result<&AggregationConfigProto, (StatusCode, String)> {
+    let agg_config = config.as_ref().ok_or_else(|| {
+        (StatusCode::InvalidArgument, "missing aggregation_config field".to_string())
+    })?;
+    if agg_config.key_id.is_empty() {
+        return Err((
+            StatusCode::InvalidArgument,
+            "missing key_id field in aggregation_config".to_string(),
+        ));
+    }
+    if agg_config.max_number_of_decryptors <= 0 {
+        return Err((
+            StatusCode::InvalidArgument,
+            "max_number_of_decryptors must be positive".to_string(),
+        ));
+    }
+    Ok(agg_config)
+}
+
+#[allow(deprecated)]
+fn aggregation_configs_match(a: &AggregationConfigProto, b: &AggregationConfigProto) -> bool {
+    let AggregationConfigProto {
+        key_id: a_key_id,
+        max_number_of_decryptors: a_max_decryptors,
+        max_decryptor_dropouts: a_max_dropouts,
+        max_number_of_clients: a_max_clients,
+        vector_configs: a_vectors,
+        session_id: _,
+    } = a;
+    let AggregationConfigProto {
+        key_id: b_key_id,
+        max_number_of_decryptors: b_max_decryptors,
+        max_decryptor_dropouts: b_max_dropouts,
+        max_number_of_clients: b_max_clients,
+        vector_configs: b_vectors,
+        session_id: _,
+    } = b;
+    a_key_id == b_key_id
+        && a_max_decryptors == b_max_decryptors
+        && a_max_dropouts == b_max_dropouts
+        && a_max_clients == b_max_clients
+        && a_vectors == b_vectors
+}
+
+fn format_key_id(key_id: &[u8]) -> String {
+    key_id.iter().map(|&b| format!("{:02x}", b)).collect()
+}
+
 fn request_name(request: &ReputableDecryptorRequest) -> &'static str {
     match request.msg {
         Some(reputable_decryptor_request::Msg::CreateSetupContribution(_)) => {
             "CreateSetupContribution"
         }
-
-        Some(reputable_decryptor_request::Msg::HandlePartialDecryption(_)) => {
-            "HandlePartialDecryption"
+        Some(reputable_decryptor_request::Msg::HandlePartialDecryptionRequest(_)) => {
+            "HandlePartialDecryptionRequest"
         }
         Some(reputable_decryptor_request::Msg::VerifyAndAggregateKeyContributions(_)) => {
             "VerifyAndAggregateKeyContributions"
@@ -650,7 +754,6 @@ fn event_name(event: &ReputableDecryptorEvent) -> &'static str {
     match event.event {
         Some(reputable_decryptor_event::Event::SetupEvent(_)) => "SetupEvent",
         Some(reputable_decryptor_event::Event::DecryptionEvent(_)) => "DecryptionEvent",
-
         _ => "Unknown",
     }
 }
