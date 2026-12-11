@@ -17,9 +17,9 @@ extern crate willow_committee_selector_service;
 mod test {
     use slog::{Discard, Logger, o};
     use willow_committee_selector_service::apps::willow::committee_selector::service::{
-        CommitteeSelectorSnapshot, CommitteeSnapshot, CommitteeStatus, EndorsementStatus,
-        VolunteerKeyDigest,
+        CommitteeSelectorSnapshot, CommitteeSnapshot, CommitteeStatus, VolunteerKeyDigest,
     };
+    use willow_committee_selector_service::secure_aggregation::willow::EndorsementStatus;
     use willow_committee_selector_service::selector::{
         BloomFilter, CommitteeSelector, fingerprint,
     };
@@ -53,22 +53,22 @@ mod test {
         let volunteers = vec![
             VolunteerKeyDigest {
                 public_key_digest: 101,
-                key_endorsement_status: EndorsementStatus::Valid as i32,
+                key_endorsement_status: EndorsementStatus::AndroidKeyAttestationValid as i32,
             },
             VolunteerKeyDigest {
                 public_key_digest: 102,
-                key_endorsement_status: EndorsementStatus::Invalid as i32,
+                key_endorsement_status: EndorsementStatus::Failed as i32,
             },
             VolunteerKeyDigest {
                 public_key_digest: 103,
-                key_endorsement_status: EndorsementStatus::Valid as i32,
+                key_endorsement_status: EndorsementStatus::AndroidKeyAttestationValid as i32,
             },
         ];
 
         let assignments = selector.volunteer_batch(volunteers, 42);
 
-        // There should be 3 assignment records returned, but only valid ones assigned
-        // to committee 1
+        // There should be 3 assignment records returned, but only valid ones
+        // assigned to committee 1
         assert_eq!(assignments.len(), 3);
 
         // 101 is valid -> assigned to committee 1
@@ -169,7 +169,7 @@ mod test {
 
         let volunteers = vec![VolunteerKeyDigest {
             public_key_digest: 123,
-            key_endorsement_status: EndorsementStatus::Valid as i32,
+            key_endorsement_status: EndorsementStatus::AndroidKeyAttestationValid as i32,
         }];
         selector.volunteer_batch(volunteers, 0);
 
@@ -193,22 +193,22 @@ mod test {
         // First volunteer attempt for 101 (should succeed)
         let volunteers_1 = vec![VolunteerKeyDigest {
             public_key_digest: 101,
-            key_endorsement_status: EndorsementStatus::Valid as i32,
+            key_endorsement_status: EndorsementStatus::AndroidKeyAttestationValid as i32,
         }];
         let assignments_1 = selector.volunteer_batch(volunteers_1, 42);
         assert_eq!(assignments_1.len(), 1);
         assert_eq!(assignments_1[0].committee_id, 1);
 
-        // Second volunteer attempt for 101 (should fail/be rejected due to bloom
-        // filter)
+        // Second volunteer attempt for 101 (should fail/be rejected due to
+        // bloom filter)
         let volunteers_2 = vec![VolunteerKeyDigest {
             public_key_digest: 101,
-            key_endorsement_status: EndorsementStatus::Valid as i32,
+            key_endorsement_status: EndorsementStatus::AndroidKeyAttestationValid as i32,
         }];
         let assignments_2 = selector.volunteer_batch(volunteers_2, 42);
         assert_eq!(assignments_2.len(), 1);
         assert_eq!(assignments_2[0].committee_id, -1);
-        assert_eq!(assignments_2[0].key_endorsement_status, EndorsementStatus::Duplicate as i32);
+        assert_eq!(assignments_2[0].key_endorsement_status, EndorsementStatus::Failed as i32);
 
         // Check committee status
         let status = selector.check_committee_status(1).unwrap();
@@ -227,11 +227,12 @@ mod test {
         // First volunteer for 101 (accepted and added to bloom filter)
         let volunteers_1 = vec![VolunteerKeyDigest {
             public_key_digest: 101,
-            key_endorsement_status: EndorsementStatus::Valid as i32,
+            key_endorsement_status: EndorsementStatus::AndroidKeyAttestationValid as i32,
         }];
         selector.volunteer_batch(volunteers_1, 42);
 
-        // Save snapshot, modify rejected_volunteers_count to usize::MAX, and reload
+        // Save snapshot, modify rejected_volunteers_count to usize::MAX, and
+        // reload
         let mut snapshot = selector.save_snapshot();
         assert_eq!(snapshot.committees.len(), 1);
         snapshot.committees[0].rejected_volunteers_count = usize::MAX as i64;
@@ -241,12 +242,12 @@ mod test {
         // Second volunteer attempt for 101 (duplicate)
         let volunteers_2 = vec![VolunteerKeyDigest {
             public_key_digest: 101,
-            key_endorsement_status: EndorsementStatus::Valid as i32,
+            key_endorsement_status: EndorsementStatus::AndroidKeyAttestationValid as i32,
         }];
         let assignments_2 = selector.volunteer_batch(volunteers_2, 42);
         assert_eq!(assignments_2.len(), 1);
         assert_eq!(assignments_2[0].committee_id, -1);
-        assert_eq!(assignments_2[0].key_endorsement_status, EndorsementStatus::Duplicate as i32);
+        assert_eq!(assignments_2[0].key_endorsement_status, EndorsementStatus::Failed as i32);
 
         // Verify rejected_volunteers_count saturated to usize::MAX
         let status = selector.check_committee_status(1).unwrap();

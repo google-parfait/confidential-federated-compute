@@ -18,18 +18,19 @@ package apps.willow.multi_decryptor.service;
 
 import "proto/willow_committee_selector.proto";
 import "proto/willow_reputable_decryptor.proto";
+import "willow/proto/willow/committee_selector.proto";
 import "willow/proto/willow/reputable_decryptor.proto";
 
 message MultiDecryptorRequest {
   oneof msg {
-    apps.willow.committee_selector.service.CommitteeSelectorRequest committee_selector = 1;
+    secure_aggregation.willow.CommitteeSelectorRequest committee_selector = 1;
     secure_aggregation.willow.ReputableDecryptorRequest reputable_decryptor = 2;
   }
 }
 
 message MultiDecryptorResponse {
   oneof msg {
-    apps.willow.committee_selector.service.CommitteeSelectorResponse committee_selector = 1;
+    secure_aggregation.willow.CommitteeSelectorResponse committee_selector = 1;
     secure_aggregation.willow.ReputableDecryptorResponse reputable_decryptor = 2;
   }
 }

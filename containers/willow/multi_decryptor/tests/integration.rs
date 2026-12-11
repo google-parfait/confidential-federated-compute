@@ -24,9 +24,9 @@ mod test {
     use prost::bytes::Bytes;
     use tcp_integration::harness::*;
     use tcp_proto::runtime::endpoint::out_message;
-    use willow_committee_selector_service::apps::willow::committee_selector::service::{
-        CommitteeSelectorRequest, CreateCommitteeRequest, committee_selector_request,
-        committee_selector_response,
+    use willow_committee_selector_service::secure_aggregation::willow::{
+        CheckCommitteeStatusRequest, CommitteeSelectorRequest, CreateCommitteeRequest,
+        committee_selector_request, committee_selector_response, committee_status_response,
     };
     use willow_multi_decryptor::MultiDecryptorActor;
     use willow_multi_decryptor::multi_decryptor::service::{
@@ -96,6 +96,38 @@ mod test {
             Some(multi_decryptor_response::Msg::CommitteeSelector(cs_resp)) => match cs_resp.msg {
                 Some(committee_selector_response::Msg::CreateCommittee(_)) => {}
                 _ => panic!("Expected CreateCommitteeResponse, got {:?}", cs_resp),
+            },
+            _ => panic!("Expected CommitteeSelector response, got {:?}", response),
+        }
+
+        // 1b. Check committee status through MultiDecryptorActor.
+        let cs_status_request = CommitteeSelectorRequest {
+            msg: Some(committee_selector_request::Msg::CheckCommitteeStatus(
+                CheckCommitteeStatusRequest { committee_id: 123 },
+            )),
+        };
+        let multi_decryptor_request_cs_status = MultiDecryptorRequest {
+            msg: Some(multi_decryptor_request::Msg::CommitteeSelector(cs_status_request)),
+        };
+
+        cluster.send_app_message(
+            cluster.leader_id(),
+            4,
+            multi_decryptor_request_cs_status.encode_to_vec().into(),
+            Bytes::new(),
+        );
+
+        let response = advance_until_response(&mut cluster);
+        match response.msg {
+            Some(multi_decryptor_response::Msg::CommitteeSelector(cs_resp)) => match cs_resp.msg {
+                Some(committee_selector_response::Msg::CommitteeStatus(status)) => {
+                    assert_eq!(status.committee_id, 123);
+                    assert_eq!(
+                        status.status,
+                        committee_status_response::SampleCommitteeStatus::Pending as i32
+                    );
+                }
+                _ => panic!("Expected CommitteeStatusResponse, got {:?}", cs_resp),
             },
             _ => panic!("Expected CommitteeSelector response, got {:?}", response),
         }

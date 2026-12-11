@@ -132,7 +132,10 @@ archive_override(
 archive_override(
     module_name = "secure_aggregation",
     integrity = "sha256-CBjFtSeQ8tmV6PyOEId3HrEL8asyiUfrPoEQM73CM0w=",
-    patches = ["//third_party/secure_aggregation:visibility.patch"],
+    patches = [
+        "//third_party/secure_aggregation:committee_selector_proto3.patch",
+        "//third_party/secure_aggregation:visibility.patch",
+    ],
     strip_prefix = "secure-aggregation-def24a2d3f46c18f2a0044806279bd5f899f8656",
     urls = ["https://github.com/google/secure-aggregation/archive/def24a2d3f46c18f2a0044806279bd5f899f8656.zip"],
 )

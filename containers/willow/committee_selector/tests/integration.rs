@@ -23,14 +23,14 @@ mod test {
     use tcp_integration::harness::*;
     use tcp_proto::runtime::endpoint::out_message;
     use willow_committee_selector_service::actor::CommitteeSelectorActor;
-    use willow_committee_selector_service::apps::willow::committee_selector::service::{
-        CheckCommitteeStatusRequest, CommitteeSelectorConfig, CommitteeSelectorRequest,
-        CommitteeSelectorResponse, CommitteeStatus, CreateCommitteeRequest, SampleCommitteeRequest,
+    use willow_committee_selector_service::apps::willow::committee_selector::service::CommitteeSelectorConfig;
+    use willow_committee_selector_service::secure_aggregation::willow::{
+        CheckCommitteeStatusRequest, CommitteeSelectorRequest, CommitteeSelectorResponse,
+        CreateCommitteeRequest, EndorsementStatus, SampleCommitteeRequest,
         VolunteerBatchForCommitteeRequest, VolunteerForCommitteeRequest,
-        committee_selector_request, committee_selector_response,
+        committee_selector_request, committee_selector_response, committee_status_response,
     };
-
-    const DEFAULT_MAX_NUMBER_OF_COMMITTEES: usize = 128;
+    use willow_committee_selector_service::selector::DEFAULT_MAX_NUMBER_OF_COMMITTEES;
 
     fn advance_until_response(
         cluster: &mut FakeCluster<CommitteeSelectorActor>,
@@ -172,9 +172,10 @@ mod test {
             msg: Some(committee_selector_request::Msg::VolunteerBatchForCommittee(
                 VolunteerBatchForCommitteeRequest {
                     volunteers: vec![VolunteerForCommitteeRequest {
-                        public_key: vec![1, 2, 3],
-                        key_endorsement: vec![],
-                        // To-do: add a valid 509 certificate in key_endorsement.
+                        member_public_key: vec![1, 2, 3],
+                        // To-do: add a valid 509 certificate in
+                        // key_endorsement.
+                        ..Default::default()
                     }],
                 },
             )),
@@ -190,8 +191,12 @@ mod test {
 
         match response.msg {
             Some(committee_selector_response::Msg::VolunteerBatchForCommittee(resp)) => {
-                assert_eq!(resp.assignments.len(), 1);
-                assert_eq!(resp.assignments[0].committee_id, 1);
+                assert_eq!(resp.volunteer_records.len(), 1);
+                assert_eq!(resp.volunteer_records[0].committee_id, 1);
+                assert_eq!(
+                    resp.volunteer_records[0].key_endorsement_status,
+                    EndorsementStatus::AndroidKeyAttestationValid as i32
+                );
             }
             _ => panic!("Expected VolunteerBatchForCommitteeResponse, got {:?}", response),
         }
@@ -207,8 +212,8 @@ mod test {
             msg: Some(committee_selector_request::Msg::VolunteerBatchForCommittee(
                 VolunteerBatchForCommitteeRequest {
                     volunteers: vec![VolunteerForCommitteeRequest {
-                        public_key: vec![1, 2, 3],
-                        key_endorsement: vec![],
+                        member_public_key: vec![1, 2, 3],
+                        ..Default::default()
                     }],
                 },
             )),
@@ -223,8 +228,8 @@ mod test {
         let response = advance_until_response(&mut cluster);
         match response.msg {
             Some(committee_selector_response::Msg::VolunteerBatchForCommittee(resp)) => {
-                assert_eq!(resp.assignments.len(), 1);
-                assert_eq!(resp.assignments[0].committee_id, -1);
+                assert_eq!(resp.volunteer_records.len(), 1);
+                assert_eq!(resp.volunteer_records[0].committee_id, -1);
             }
             _ => panic!("Expected VolunteerBatchForCommitteeResponse, got {:?}", response),
         }
@@ -270,8 +275,8 @@ mod test {
             msg: Some(committee_selector_request::Msg::VolunteerBatchForCommittee(
                 VolunteerBatchForCommitteeRequest {
                     volunteers: vec![VolunteerForCommitteeRequest {
-                        public_key: vec![1],
-                        key_endorsement: vec![],
+                        member_public_key: vec![1],
+                        ..Default::default()
                     }],
                 },
             )),
@@ -325,8 +330,8 @@ mod test {
             let mut volunteers = Vec::with_capacity(1024);
             for j in 0..1024 {
                 volunteers.push(VolunteerForCommitteeRequest {
-                    public_key: ((i * 1024 + j) as u32).to_le_bytes().to_vec(),
-                    key_endorsement: vec![],
+                    member_public_key: ((i * 1024 + j) as u32).to_le_bytes().to_vec(),
+                    ..Default::default()
                 });
             }
 
@@ -358,12 +363,15 @@ mod test {
         );
         let response = advance_until_response(&mut cluster);
         match response.msg {
-            Some(committee_selector_response::Msg::CheckCommitteeStatus(resp)) => {
+            Some(committee_selector_response::Msg::CommitteeStatus(resp)) => {
                 assert_eq!(resp.committee_id, 1);
-                assert_eq!(resp.status, CommitteeStatus::SelectionComplete as i32);
-                assert_eq!(resp.members.len(), 128);
+                assert_eq!(
+                    resp.status,
+                    committee_status_response::SampleCommitteeStatus::Success as i32
+                );
+                assert_eq!(resp.committee_members_public_key_digests.len(), 128);
             }
-            _ => panic!("Expected CheckCommitteeStatus, got {:?}", response),
+            _ => panic!("Expected CommitteeStatus, got {:?}", response),
         }
 
         // Check sample again to test "Committee is not active" error
@@ -409,11 +417,61 @@ mod test {
         );
         let response = advance_until_response(&mut cluster);
         match response.msg {
-            Some(committee_selector_response::Msg::CheckCommitteeStatus(resp)) => {
+            Some(committee_selector_response::Msg::CommitteeStatus(resp)) => {
                 assert_eq!(resp.committee_id, 1);
-                assert_eq!(resp.status, CommitteeStatus::AcceptingVolunteers as i32);
+                assert_eq!(
+                    resp.status,
+                    committee_status_response::SampleCommitteeStatus::Pending as i32
+                );
             }
-            _ => panic!("Expected CheckCommitteeStatus, got {:?}", response),
+            _ => panic!("Expected CommitteeStatus, got {:?}", response),
+        }
+    }
+
+    #[test]
+    fn test_empty_config_uses_default_max_committees() {
+        let mut cluster = FakeCluster::new(Bytes::new());
+        cluster.start_node(1, true, CommitteeSelectorActor::new());
+        cluster.advance_until_elected_leader(None);
+
+        for committee_id in [1, 2] {
+            let req = CommitteeSelectorRequest {
+                msg: Some(committee_selector_request::Msg::CreateCommittee(
+                    CreateCommitteeRequest { committee_id },
+                )),
+            };
+            cluster.send_app_message(
+                cluster.leader_id(),
+                committee_id as u64,
+                req.encode_to_vec().into(),
+                Bytes::new(),
+            );
+            advance_until_response(&mut cluster);
+        }
+
+        for (msg_id, committee_id) in [(3, 1), (4, 2)] {
+            let check_req = CommitteeSelectorRequest {
+                msg: Some(committee_selector_request::Msg::CheckCommitteeStatus(
+                    CheckCommitteeStatusRequest { committee_id },
+                )),
+            };
+            cluster.send_app_message(
+                cluster.leader_id(),
+                msg_id,
+                check_req.encode_to_vec().into(),
+                Bytes::new(),
+            );
+            let response = advance_until_response(&mut cluster);
+            match response.msg {
+                Some(committee_selector_response::Msg::CommitteeStatus(resp)) => {
+                    assert_eq!(resp.committee_id, committee_id);
+                    assert_eq!(
+                        resp.status,
+                        committee_status_response::SampleCommitteeStatus::Pending as i32
+                    );
+                }
+                _ => panic!("Expected CommitteeStatus, got {:?}", response),
+            }
         }
     }
 
@@ -441,8 +499,8 @@ mod test {
         let mut volunteers = Vec::with_capacity(200);
         for i in 0..200 {
             volunteers.push(VolunteerForCommitteeRequest {
-                public_key: vec![i as u8],
-                key_endorsement: vec![],
+                member_public_key: vec![i as u8],
+                ..Default::default()
             });
         }
 
@@ -492,8 +550,10 @@ mod test {
         let response1 = advance_until_response(&mut cluster1);
 
         let members1 = match response1.msg {
-            Some(committee_selector_response::Msg::CheckCommitteeStatus(resp)) => resp.members,
-            _ => panic!("Expected CheckCommitteeStatusResponse"),
+            Some(committee_selector_response::Msg::CommitteeStatus(resp)) => {
+                resp.committee_members_public_key_digests
+            }
+            _ => panic!("Expected CommitteeStatusResponse"),
         };
 
         // Run 2
@@ -536,8 +596,10 @@ mod test {
         let response2 = advance_until_response(&mut cluster2);
 
         let members2 = match response2.msg {
-            Some(committee_selector_response::Msg::CheckCommitteeStatus(resp)) => resp.members,
-            _ => panic!("Expected CheckCommitteeStatusResponse"),
+            Some(committee_selector_response::Msg::CommitteeStatus(resp)) => {
+                resp.committee_members_public_key_digests
+            }
+            _ => panic!("Expected CommitteeStatusResponse"),
         };
 
         // They should not be identical with high probability
