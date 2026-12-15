@@ -33,6 +33,7 @@
 #include "google/protobuf/repeated_ptr_field.h"
 #include "grpcpp/server_context.h"
 #include "grpcpp/support/status.h"
+#include "program_executor_tee/privacy_units.h"
 #include "program_executor_tee/private_state.h"
 
 namespace confidential_federated_compute::program_executor_tee {
@@ -50,7 +51,8 @@ class ProgramExecutorTeeSession final
       std::vector<std::string> reencryption_keys, PrivateState* private_state,
       std::shared_ptr<oak::crypto::SigningKeyHandle> signing_key_handle,
       std::function<std::optional<pybind11::function>()>
-          get_program_initialize_fn)
+          get_program_initialize_fn,
+      const PrivacyUnits* privacy_units = nullptr)
       : initialize_config_(initialize_config),
         model_id_to_zip_file_(model_id_to_zip_file),
         blob_decryptor_(blob_decryptor),
@@ -59,7 +61,8 @@ class ProgramExecutorTeeSession final
         reencryption_keys_(reencryption_keys),
         private_state_(private_state),
         signing_key_handle_(signing_key_handle),
-        get_program_initialize_fn_(get_program_initialize_fn) {}
+        get_program_initialize_fn_(get_program_initialize_fn),
+        privacy_units_(privacy_units) {}
 
   // Configures a minimal session.
   absl::StatusOr<fcp::confidentialcompute::ConfigureResponse> Configure(
@@ -107,6 +110,9 @@ class ProgramExecutorTeeSession final
   // Function that generates the optional pybind function to call at the
   // beginning of the program runner.
   std::function<std::optional<pybind11::function>()> get_program_initialize_fn_;
+
+  // The run's privacy units, for programs over sessionized data. Not owned.
+  const PrivacyUnits* privacy_units_;
 };
 
 // ConfidentialTransform service for program executor TEE.
@@ -181,6 +187,10 @@ class ProgramExecutorTeeConfidentialTransform
   std::vector<std::string> reencryption_keys_;
   // Initial private state provided at initialization time.
   std::unique_ptr<PrivateState> private_state_;
+  // Set for programs over sessionized data.
+  std::optional<SessionizedConfig> sessionized_config_;
+  // The privacy units of a program over sessionized data.
+  PrivacyUnits privacy_units_;
 };
 
 }  // namespace confidential_federated_compute::program_executor_tee

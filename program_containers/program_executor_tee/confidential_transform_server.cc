@@ -48,6 +48,7 @@
 #include "fcp/protos/confidentialcompute/program_executor_tee_config.pb.h"
 #include "google/protobuf/repeated_ptr_field.h"
 #include "grpcpp/support/status.h"
+#include "program_executor_tee/privacy_units.h"
 #include "program_executor_tee/private_state.h"
 #include "program_executor_tee/program_context/cc/data_parser.h"
 #include "program_executor_tee/python_manager.h"
@@ -65,6 +66,30 @@ using ::fcp::confidentialcompute::SessionResponse;
 using ::fcp::confidentialcompute::WriteRequest;
 
 namespace {
+
+// Checks whether the attested config constraints describe a program over
+// sessionized data, returning its positive access budget or std::nullopt for a
+// program over uploads. A program is over sessionized data if and only if its
+// attested config constraints set min_privacy_unit_window_minutes.
+absl::StatusOr<std::optional<uint32_t>> GetSessionizedAccessBudget(
+    const ProgramExecutorTeeConfigConstraints& config_constraints) {
+  if (config_constraints.min_privacy_unit_window_minutes() == 0) {
+    if (config_constraints.has_access_budget()) {
+      return absl::FailedPreconditionError(
+          "The policy sets access_budget without "
+          "min_privacy_unit_window_minutes.");
+    }
+    return std::nullopt;
+  }
+
+  if (!config_constraints.access_budget().has_times() ||
+      config_constraints.access_budget().times() == 0) {
+    return absl::FailedPreconditionError(
+        "Programs over sessionized data require the policy to set a positive, "
+        "limited access_budget.");
+  }
+  return config_constraints.access_budget().times();
+}
 
 pybind11::array TensorToPyArray(
     const tensorflow_federated::aggregation::Tensor& tensor) {
@@ -114,6 +139,8 @@ PYBIND11_EMBEDDED_MODULE(data_parser, m) {
 
   pybind11::class_<PrivateState>(m, "PrivateState");
 
+  pybind11::class_<PrivacyUnits>(m, "PrivacyUnits");
+
   pybind11::class_<oak::crypto::SigningKeyHandle,
                    std::shared_ptr<oak::crypto::SigningKeyHandle>>(
       m, "SigningKeyHandle");
@@ -124,7 +151,8 @@ PYBIND11_EMBEDDED_MODULE(data_parser, m) {
   pybind11::class_<DataParser>(m, "DataParser")
       .def(pybind11::init<Decryptor*, std::string, std::vector<std::string>,
                           std::string, std::string, PrivateState*,
-                          std::shared_ptr<oak::crypto::SigningKeyHandle>>())
+                          std::shared_ptr<oak::crypto::SigningKeyHandle>,
+                          const PrivacyUnits*>())
       .def("resolve_blob_id_to_tensor",
            [](DataParser& self, std::string blob_id, std::string key) {
              pybind11::gil_scoped_release release;
@@ -250,7 +278,7 @@ ProgramExecutorTeeSession::Finalize(
                 blob_decryptor_, initialize_config_.outgoing_server_address(),
                 escaped_reencryption_keys, absl::Base64Escape(kms_public_key_),
                 absl::Base64Escape(invocation_id_), private_state_,
-                signing_key_handle_);
+                signing_key_handle_, privacy_units_);
 
     // Load the python function for running the program.
     auto run_program =
@@ -293,11 +321,13 @@ absl::Status ProgramExecutorTeeConfidentialTransform::InitializePrivateState() {
   if (size > 0) {
     std::string private_state(size, '\0');
     file.read(private_state.data(), size);
-    ABSL_ASSIGN_OR_RETURN(private_state_, PrivateState::CreatePrivateState(
-                                              std::move(private_state)));
-  } else {
     ABSL_ASSIGN_OR_RETURN(private_state_,
-                          PrivateState::CreatePrivateState(std::nullopt));
+                          PrivateState::CreatePrivateState(
+                              std::move(private_state), sessionized_config_));
+  } else {
+    ABSL_ASSIGN_OR_RETURN(
+        private_state_,
+        PrivateState::CreatePrivateState(std::nullopt, sessionized_config_));
   }
   return absl::OkStatus();
 }
@@ -347,12 +377,33 @@ absl::Status ProgramExecutorTeeConfidentialTransform::StreamInitializeTransform(
         "the policy, if any are specified.");
   }
 
+  ABSL_ASSIGN_OR_RETURN(
+      std::optional<uint32_t> sessionized_access_budget,
+      GetSessionizedAccessBudget(program_executor_config_constraints));
+
   // The reencryption keys used to re-encrypt the final blobs.
   reencryption_keys_ = GetReencryptionKeys();
   if (reencryption_keys_.size() != kNumEncryptionKeys) {
     return absl::InvalidArgumentError(
         absl::StrFormat("Expected exactly %d re-encryption keys, but got %d",
                         kNumEncryptionKeys, reencryption_keys_.size()));
+  }
+
+  if (sessionized_access_budget.has_value()) {
+    // Parse and check the privacy units once before any blob is fetched.
+    ABSL_ASSIGN_OR_RETURN(Decryptor * decryptor, GetDecryptor());
+    ABSL_ASSIGN_OR_RETURN(
+        ParsedPrivacyUnits parsed,
+        ParsePrivacyUnits(initialize_config_.blob_ids(), *decryptor,
+                          program_executor_config_constraints
+                              .min_privacy_unit_window_minutes()));
+    sessionized_config_ = SessionizedConfig{
+        .access_budget = *sessionized_access_budget,
+        .window_start_seconds = parsed.run_window.start_seconds,
+        .window_end_seconds = parsed.run_window.end_seconds};
+    privacy_units_ = std::move(parsed.privacy_units);
+  } else {
+    sessionized_config_ = std::nullopt;
   }
 
   return InitializePrivateState();
@@ -463,8 +514,8 @@ ProgramExecutorTeeConfidentialTransform::CreateSession() {
   return std::make_unique<ProgramExecutorTeeSession>(
       initialize_config_, model_id_to_zip_file_, blob_decryptor,
       GetKmsPublicKey(), GetInvocationId(), reencryption_keys_,
-      private_state_.get(), GetOakSigningKeyHandle(),
-      get_program_initialize_fn);
+      private_state_.get(), GetOakSigningKeyHandle(), get_program_initialize_fn,
+      sessionized_config_.has_value() ? &privacy_units_ : nullptr);
 }
 
 }  // namespace confidential_federated_compute::program_executor_tee
