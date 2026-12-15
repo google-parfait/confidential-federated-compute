@@ -32,51 +32,19 @@ namespace confidential_federated_compute::program_executor_tee {
 
 namespace {
 
-using ::fcp::base::FromGrpcStatus;
-using ::fcp::confidential_compute::kPrivateStateConfigId;
 using ::fcp::confidentialcompute::BlobMetadata;
 using ::fcp::confidentialcompute::InitializeRequest;
 using ::fcp::confidentialcompute::InitializeResponse;
 using ::fcp::confidentialcompute::ProgramExecutorTeeInitializeConfig;
 using ::fcp::confidentialcompute::SessionRequest;
 using ::fcp::confidentialcompute::SessionResponse;
-using ::fcp::confidentialcompute::StreamInitializeRequest;
 using ::fcp::confidentialcompute::WriteRequest;
-using ::grpc::ClientWriter;
 using ::grpc::StatusCode;
 using ::testing::HasSubstr;
 
 // Register the global python environment.
 ::testing::Environment* const python_env =
     ::testing::AddGlobalTestEnvironment(new PythonEnvironment());
-
-bool WritePipelinePrivateState(ClientWriter<StreamInitializeRequest>* stream,
-                               const std::string& state) {
-  StreamInitializeRequest stream_request;
-  auto* write_configuration = stream_request.mutable_write_configuration();
-  write_configuration->set_commit(true);
-  write_configuration->set_data(state);
-  auto* metadata = write_configuration->mutable_first_request_metadata();
-  metadata->set_configuration_id(kPrivateStateConfigId);
-  metadata->set_total_size_bytes(state.size());
-  return stream->Write(stream_request);
-}
-
-// Write the InitializeRequest to the client stream and then close
-// the stream, returning the status of Finish.
-absl::Status WriteInitializeRequest(
-    std::unique_ptr<ClientWriter<StreamInitializeRequest>> stream,
-    InitializeRequest request) {
-  StreamInitializeRequest stream_request;
-  *stream_request.mutable_initialize_request() = std::move(request);
-  if (!stream->Write(stream_request)) {
-    return absl::AbortedError("Write to StreamInitialize failed.");
-  }
-  if (!stream->WritesDone()) {
-    return absl::AbortedError("WritesDone to StreamInitialize failed.");
-  }
-  return FromGrpcStatus(stream->Finish());
-}
 
 TYPED_TEST_SUITE(ProgramExecutorTeeTest,
                  ::testing::Types<ProgramExecutorTeeConfidentialTransform>);
@@ -140,30 +108,9 @@ TYPED_TEST(ProgramExecutorTeeTest,
 }
 
 TYPED_TEST(ProgramExecutorTeeTest, StreamInitializeWithKmsMismatchingProgram) {
-  grpc::ClientContext context;
-  InitializeResponse response;
-
-  InitializeRequest request;
-  request.mutable_configuration()->PackFrom(
-      CreateProgramExecutorTeeInitializeConfig("my_program"));
-
-  AuthorizeConfidentialTransformResponse::ProtectedResponse protected_response;
-  *protected_response.add_result_encryption_keys() = "recovery_info_key";
-  *protected_response.add_result_encryption_keys() = "release_value_key";
-  AuthorizeConfidentialTransformResponse::AssociatedData associated_data;
-  associated_data.mutable_config_constraints()->PackFrom(
+  absl::Status status = this->InitializeWith(
+      CreateProgramExecutorTeeInitializeConfig("my_program"),
       CreateProgramExecutorTeeConfigConstraints("mismatching_program"));
-  associated_data.add_authorized_logical_pipeline_policies_hashes("hash_1");
-  auto encrypted_request = this->oak_client_encryptor_
-                               ->Encrypt(protected_response.SerializeAsString(),
-                                         associated_data.SerializeAsString())
-                               .value();
-  *request.mutable_protected_response() = encrypted_request;
-
-  auto writer = this->stub_->StreamInitialize(&context, &response);
-  EXPECT_TRUE(WritePipelinePrivateState(writer.get(), /*state=*/""));
-  absl::Status status =
-      WriteInitializeRequest(std::move(writer), std::move(request));
   ASSERT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
   ASSERT_THAT(
       status.message(),
@@ -173,33 +120,13 @@ TYPED_TEST(ProgramExecutorTeeTest, StreamInitializeWithKmsMismatchingProgram) {
 
 TYPED_TEST(ProgramExecutorTeeTest,
            StreamInitializeWithKmsMismatchingReferenceValues) {
-  grpc::ClientContext context;
-  InitializeResponse response;
-
-  InitializeRequest request;
-  request.mutable_configuration()->PackFrom(
-      CreateProgramExecutorTeeInitializeConfig("my_program"));
-
-  AuthorizeConfidentialTransformResponse::ProtectedResponse protected_response;
-  *protected_response.add_result_encryption_keys() = "recovery_info_key";
-  *protected_response.add_result_encryption_keys() = "release_value_key";
-  AuthorizeConfidentialTransformResponse::AssociatedData associated_data;
   auto config_constraints =
       CreateProgramExecutorTeeConfigConstraints("my_program");
   config_constraints.set_worker_reference_values(
       "mismatching_worker_reference_values");
-  associated_data.mutable_config_constraints()->PackFrom(config_constraints);
-  associated_data.add_authorized_logical_pipeline_policies_hashes("hash_1");
-  auto encrypted_request = this->oak_client_encryptor_
-                               ->Encrypt(protected_response.SerializeAsString(),
-                                         associated_data.SerializeAsString())
-                               .value();
-  *request.mutable_protected_response() = encrypted_request;
-
-  auto writer = this->stub_->StreamInitialize(&context, &response);
-  EXPECT_TRUE(WritePipelinePrivateState(writer.get(), /*state=*/""));
-  absl::Status status =
-      WriteInitializeRequest(std::move(writer), std::move(request));
+  absl::Status status = this->InitializeWith(
+      CreateProgramExecutorTeeInitializeConfig("my_program"),
+      config_constraints);
   ASSERT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
   ASSERT_THAT(status.message(),
               HasSubstr("Configured worker reference values must match the "
@@ -207,31 +134,10 @@ TYPED_TEST(ProgramExecutorTeeTest,
 }
 
 TYPED_TEST(ProgramExecutorTeeTest, StreamInitializeWithKmsDuplicateBlobIds) {
-  grpc::ClientContext context;
-  InitializeResponse response;
-
-  InitializeRequest request;
-  request.mutable_configuration()->PackFrom(
+  absl::Status status = this->InitializeWith(
       CreateProgramExecutorTeeInitializeConfig(
-          "my_program", /*blob_ids=*/{"blob_1", "blob_2", "blob_1"}));
-
-  AuthorizeConfidentialTransformResponse::ProtectedResponse protected_response;
-  *protected_response.add_result_encryption_keys() = "recovery_info_key";
-  *protected_response.add_result_encryption_keys() = "release_value_key";
-  AuthorizeConfidentialTransformResponse::AssociatedData associated_data;
-  associated_data.mutable_config_constraints()->PackFrom(
+          "my_program", /*blob_ids=*/{"blob_1", "blob_2", "blob_1"}),
       CreateProgramExecutorTeeConfigConstraints("my_program"));
-  associated_data.add_authorized_logical_pipeline_policies_hashes("hash_1");
-  auto encrypted_request = this->oak_client_encryptor_
-                               ->Encrypt(protected_response.SerializeAsString(),
-                                         associated_data.SerializeAsString())
-                               .value();
-  *request.mutable_protected_response() = encrypted_request;
-
-  auto writer = this->stub_->StreamInitialize(&context, &response);
-  EXPECT_TRUE(WritePipelinePrivateState(writer.get(), /*state=*/""));
-  absl::Status status =
-      WriteInitializeRequest(std::move(writer), std::move(request));
   ASSERT_EQ(status.code(), absl::StatusCode::kInvalidArgument);
   ASSERT_THAT(
       status.message(),
@@ -239,33 +145,12 @@ TYPED_TEST(ProgramExecutorTeeTest, StreamInitializeWithKmsDuplicateBlobIds) {
 }
 
 TYPED_TEST(ProgramExecutorTeeTest, StreamInitializeWithKmsExhaustedBudget) {
-  grpc::ClientContext context;
-  InitializeResponse response;
-
-  InitializeRequest request;
-  request.mutable_configuration()->PackFrom(
-      CreateProgramExecutorTeeInitializeConfig("my_program"));
-
-  AuthorizeConfidentialTransformResponse::ProtectedResponse protected_response;
-  *protected_response.add_result_encryption_keys() = "recovery_info_key";
-  *protected_response.add_result_encryption_keys() = "release_value_key";
-  AuthorizeConfidentialTransformResponse::AssociatedData associated_data;
-  associated_data.mutable_config_constraints()->PackFrom(
-      CreateProgramExecutorTeeConfigConstraints("my_program"));
-  associated_data.add_authorized_logical_pipeline_policies_hashes("hash_1");
-  auto encrypted_request = this->oak_client_encryptor_
-                               ->Encrypt(protected_response.SerializeAsString(),
-                                         associated_data.SerializeAsString())
-                               .value();
-  *request.mutable_protected_response() = encrypted_request;
-
   BudgetState initial_budget;
   initial_budget.set_counter(100);
-  auto writer = this->stub_->StreamInitialize(&context, &response);
-  EXPECT_TRUE(WritePipelinePrivateState(
-      writer.get(), /*state=*/initial_budget.SerializeAsString()));
-  absl::Status status =
-      WriteInitializeRequest(std::move(writer), std::move(request));
+  absl::Status status = this->InitializeWith(
+      CreateProgramExecutorTeeInitializeConfig("my_program"),
+      CreateProgramExecutorTeeConfigConstraints("my_program"),
+      /*state=*/initial_budget.SerializeAsString());
   ASSERT_EQ(status.code(), absl::StatusCode::kFailedPrecondition);
   ASSERT_THAT(
       status.message(),
@@ -275,65 +160,27 @@ TYPED_TEST(ProgramExecutorTeeTest, StreamInitializeWithKmsExhaustedBudget) {
 
 TYPED_TEST(ProgramExecutorTeeTest,
            ValidStreamInitializeWithKmsNoReferenceValueConstraints) {
-  grpc::ClientContext context;
-  InitializeResponse response;
-
-  InitializeRequest request;
-  request.mutable_configuration()->PackFrom(
-      CreateProgramExecutorTeeInitializeConfig(
-          "my_program", /*blob_ids=*/{}, /*outgoing_server_address=*/"",
-          /*worker_reference_values_path=*/
-          "program_executor_tee/testdata/test_reference_values.txtpb"));
-
-  AuthorizeConfidentialTransformResponse::ProtectedResponse protected_response;
-  *protected_response.add_result_encryption_keys() = "recovery_info_key";
-  *protected_response.add_result_encryption_keys() = "release_value_key";
-  AuthorizeConfidentialTransformResponse::AssociatedData associated_data;
-  associated_data.mutable_config_constraints()->PackFrom(
-      CreateProgramExecutorTeeConfigConstraints("my_program"));
-  associated_data.add_authorized_logical_pipeline_policies_hashes("hash_1");
-  auto encrypted_request = this->oak_client_encryptor_
-                               ->Encrypt(protected_response.SerializeAsString(),
-                                         associated_data.SerializeAsString())
-                               .value();
-  *request.mutable_protected_response() = encrypted_request;
-
-  auto writer = this->stub_->StreamInitialize(&context, &response);
-  EXPECT_TRUE(WritePipelinePrivateState(writer.get(), /*state=*/""));
   ASSERT_TRUE(
-      WriteInitializeRequest(std::move(writer), std::move(request)).ok());
+      this->InitializeWith(
+              CreateProgramExecutorTeeInitializeConfig(
+                  "my_program", /*blob_ids=*/{}, /*outgoing_server_address=*/"",
+                  /*worker_reference_values_path=*/
+                  "program_executor_tee/testdata/test_reference_values.txtpb"),
+              CreateProgramExecutorTeeConfigConstraints("my_program"))
+          .ok());
 }
 
 TYPED_TEST(ProgramExecutorTeeTest, ValidStreamInitializeAndConfigureWithKms) {
-  grpc::ClientContext context;
-  InitializeResponse response;
-
-  InitializeRequest request;
-  request.mutable_configuration()->PackFrom(
-      CreateProgramExecutorTeeInitializeConfig(
-          "my_program", /*blob_ids=*/{}, /*outgoing_server_address=*/"",
-          /*worker_reference_values_path=*/
-          "program_executor_tee/testdata/test_reference_values.txtpb"));
-
-  AuthorizeConfidentialTransformResponse::ProtectedResponse protected_response;
-  *protected_response.add_result_encryption_keys() = "recovery_info_key";
-  *protected_response.add_result_encryption_keys() = "release_value_key";
-  AuthorizeConfidentialTransformResponse::AssociatedData associated_data;
-  associated_data.mutable_config_constraints()->PackFrom(
-      CreateProgramExecutorTeeConfigConstraints(
-          "my_program", /*worker_reference_values_path=*/
-          "program_executor_tee/testdata/test_reference_values.txtpb"));
-  associated_data.add_authorized_logical_pipeline_policies_hashes("hash_1");
-  auto encrypted_request = this->oak_client_encryptor_
-                               ->Encrypt(protected_response.SerializeAsString(),
-                                         associated_data.SerializeAsString())
-                               .value();
-  *request.mutable_protected_response() = encrypted_request;
-
-  auto writer = this->stub_->StreamInitialize(&context, &response);
-  EXPECT_TRUE(WritePipelinePrivateState(writer.get(), /*state=*/""));
   ASSERT_TRUE(
-      WriteInitializeRequest(std::move(writer), std::move(request)).ok());
+      this->InitializeWith(
+              CreateProgramExecutorTeeInitializeConfig(
+                  "my_program", /*blob_ids=*/{}, /*outgoing_server_address=*/"",
+                  /*worker_reference_values_path=*/
+                  "program_executor_tee/testdata/test_reference_values.txtpb"),
+              CreateProgramExecutorTeeConfigConstraints(
+                  "my_program", /*worker_reference_values_path=*/
+                  "program_executor_tee/testdata/test_reference_values.txtpb"))
+          .ok());
 
   grpc::ClientContext session_context;
   SessionRequest session_request;

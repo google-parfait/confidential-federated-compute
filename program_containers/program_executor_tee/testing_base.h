@@ -15,9 +15,11 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/strings/escaping.h"
 #include "cc/crypto/client_encryptor.h"
@@ -126,6 +128,35 @@ ProgramExecutorTeeConfigConstraints CreateProgramExecutorTeeConfigConstraints(
   return config_constraints;
 }
 
+bool WritePipelinePrivateState(
+    ::grpc::ClientWriter<StreamInitializeRequest>* stream,
+    const std::string& state) {
+  StreamInitializeRequest stream_request;
+  auto* write_configuration = stream_request.mutable_write_configuration();
+  write_configuration->set_commit(true);
+  write_configuration->set_data(state);
+  auto* metadata = write_configuration->mutable_first_request_metadata();
+  metadata->set_configuration_id(kPrivateStateConfigId);
+  metadata->set_total_size_bytes(state.size());
+  return stream->Write(stream_request);
+}
+
+// Writes the InitializeRequest to the client stream and closes the stream,
+// returning the status of Finish.
+absl::Status WriteInitializeRequest(
+    std::unique_ptr<::grpc::ClientWriter<StreamInitializeRequest>> stream,
+    InitializeRequest request) {
+  StreamInitializeRequest stream_request;
+  *stream_request.mutable_initialize_request() = std::move(request);
+  if (!stream->Write(stream_request)) {
+    return absl::AbortedError("Write to StreamInitialize failed.");
+  }
+  if (!stream->WritesDone()) {
+    return absl::AbortedError("WritesDone to StreamInitialize failed.");
+  }
+  return fcp::base::FromGrpcStatus(stream->Finish());
+}
+
 template <typename T>
 class ProgramExecutorTeeTest : public Test {
  public:
@@ -159,6 +190,38 @@ class ProgramExecutorTeeTest : public Test {
   }
 
   ~ProgramExecutorTeeTest() override { server_->Shutdown(); }
+
+  // Runs StreamInitialize with the given configuration, config constraints,
+  // stored pipeline state, and optional decryption keys, and returns its
+  // status.
+  absl::Status InitializeWith(
+      const ProgramExecutorTeeInitializeConfig& init_config,
+      const ProgramExecutorTeeConfigConstraints& config_constraints,
+      const std::string& state = "",
+      const std::vector<std::string>& decryption_keys = {}) {
+    InitializeRequest request;
+    request.mutable_configuration()->PackFrom(init_config);
+    AuthorizeConfidentialTransformResponse::ProtectedResponse
+        protected_response;
+    *protected_response.add_result_encryption_keys() = "recovery_info_key";
+    *protected_response.add_result_encryption_keys() = "release_value_key";
+    for (const std::string& key : decryption_keys) {
+      *protected_response.add_decryption_keys() = key;
+    }
+    AuthorizeConfidentialTransformResponse::AssociatedData associated_data;
+    associated_data.mutable_config_constraints()->PackFrom(config_constraints);
+    associated_data.add_authorized_logical_pipeline_policies_hashes("hash_1");
+    *request.mutable_protected_response() =
+        oak_client_encryptor_
+            ->Encrypt(protected_response.SerializeAsString(),
+                      associated_data.SerializeAsString())
+            .value();
+    grpc::ClientContext context;
+    InitializeResponse response;
+    auto writer = stub_->StreamInitialize(&context, &response);
+    EXPECT_TRUE(WritePipelinePrivateState(writer.get(), state));
+    return WriteInitializeRequest(std::move(writer), std::move(request));
+  }
 
  protected:
   std::unique_ptr<ClientEncryptor> oak_client_encryptor_;
