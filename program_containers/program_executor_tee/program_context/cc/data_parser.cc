@@ -222,7 +222,8 @@ absl::Status DataParser::ReleaseUnencryptedInternal(std::string data,
   // committed one. Read the current state before committing the new state
   // (function argument evaluation order is unspecified).
   std::optional<std::string> src_state = private_state_->GetState();
-  std::string dst_state = private_state_->CommitNewState();
+  ABSL_ASSIGN_OR_RETURN(std::string dst_state,
+                        private_state_->CommitNewState());
   WriteRequest write_request;
   ABSL_RETURN_IF_ERROR(CreateWriteRequestForRelease(
       &write_request, *signing_key_handle_,
@@ -264,14 +265,9 @@ absl::Status DataParser::SaveRecoveryInfo(
         "execution previously released information but the corresponding "
         "recovery information has not yet been loaded.");
   }
-  // Build the RecoveryInfo proto from the raw value and the committed recovery
-  // blob ID from the private state.
-  RecoveryInfo recovery_info;
-  recovery_info.set_value(std::move(recovery_value));
-  auto committed_blob_id = private_state_->GetCommittedRecoveryBlobId();
-  if (committed_blob_id.has_value()) {
-    recovery_info.set_committed_blob_id(*committed_blob_id);
-  }
+  // Build the RecoveryInfo proto from the raw value and the private state.
+  RecoveryInfo recovery_info =
+      private_state_->CreateRecoveryInfo(std::move(recovery_value));
 
   WriteRequest write_request;
   std::string blob_id;
