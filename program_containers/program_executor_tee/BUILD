@@ -95,7 +95,10 @@ cc_library(
     deps = [
         ":budget_cc_proto",
         "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_macros",
         "@com_google_absl//absl/status:statusor",
+        "@confidential_federated_compute//containers/common/intervals:interval",
+        "@confidential_federated_compute//containers/common/time_budget",
     ],
 )
 

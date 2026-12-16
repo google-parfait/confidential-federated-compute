@@ -84,8 +84,14 @@ class DataParserTest : public ::testing::Test {
   void InitDataParser(
       std::optional<std::string> initial_state = std::nullopt,
       std::optional<PrivacyUnits> privacy_units = std::nullopt) {
+    std::optional<SessionizedConfig> sessionized;
+    if (privacy_units.has_value()) {
+      sessionized = SessionizedConfig{.access_budget = 1,
+                                      .window_start_seconds = kDay,
+                                      .window_end_seconds = 3 * kDay};
+    }
     auto private_state_or =
-        PrivateState::CreatePrivateState(std::move(initial_state));
+        PrivateState::CreatePrivateState(std::move(initial_state), sessionized);
     CHECK_OK(private_state_or);
     private_state_ = std::move(*private_state_or);
     privacy_units_ = std::move(privacy_units);
@@ -392,6 +398,24 @@ TEST_F(DataParserTest, SaveRecoveryInfo_FailsWhenRestoreExpectedFirst) {
 
   ASSERT_TRUE(
       data_parser_->SaveRecoveryInfo("new_value", "new_recovery_key", {}).ok());
+}
+
+TEST_F(DataParserTest, Sessionized_SaveAndRestoreRecoveryInfo) {
+  InitDataParser(std::nullopt, PrivacyUnits{});
+
+  ASSERT_TRUE(data_parser_
+                  ->SaveRecoveryInfo("recovery_info_value", "recovery_key",
+                                     {{"abc", "my_key_1"}, {"def", "my_key_2"}})
+                  .ok());
+
+  // The recovery information records the run's window, so the same run can
+  // restore it.
+  auto recovery_info = data_parser_->RestoreRecoveryInfo("recovery_key");
+  ASSERT_TRUE(recovery_info.ok()) << recovery_info.status().ToString();
+  EXPECT_EQ(recovery_info.value(), "recovery_info_value");
+
+  auto released_data = fake_data_read_write_service_->GetReleasedData();
+  EXPECT_EQ(released_data.size(), 2);
 }
 
 TEST_F(DataParserTest, Sessionized_ResolvesBlobOfMatchingPrivacyUnit) {

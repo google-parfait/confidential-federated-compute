@@ -21,9 +21,22 @@
 #include <string>
 
 #include "absl/status/statusor.h"
+#include "containers/common/time_budget/time_budget.h"
 #include "program_executor_tee/budget.pb.h"
 
 namespace confidential_federated_compute::program_executor_tee {
+
+// Configuration of a program over sessionized data, from the policy and the
+// initialization config.
+struct SessionizedConfig {
+  // The number of runs that may include any given minute. Must be positive.
+  uint32_t access_budget;
+  // The run's time window, from the earliest start to the latest end of its
+  // privacy units' windows, in seconds since the epoch. Minute-aligned, with
+  // the start inclusive and the end exclusive.
+  uint64_t window_start_seconds;
+  uint64_t window_end_seconds;
+};
 
 // PrivateState is a wrapper class for the manipulating the program executor
 // private state that is persisted via KMS.
@@ -32,8 +45,12 @@ class PrivateState {
   ~PrivateState() = default;
 
   // Construct a PrivateState instance based on the initial state, if provided.
+  // `sessionized` is set for programs over sessionized data, which use the
+  // sessionized branch of the BudgetState; other programs use the upload
+  // branch. A stored state from the other branch is rejected.
   static absl::StatusOr<std::unique_ptr<PrivateState>> CreatePrivateState(
-      std::optional<std::string> initial_state);
+      std::optional<std::string> initial_state,
+      std::optional<SessionizedConfig> sessionized = std::nullopt);
 
   // Whether recovery from a given blob is permitted.
   bool AttemptRestoreRecovery(std::string recovery_blob_id,
@@ -46,8 +63,10 @@ class PrivateState {
   // been committed to KMS in previous runs.
   bool HasPriorSaveRecovery() const;
 
-  // Return the recovery blob ID from the last committed state.
-  std::optional<std::string> GetCommittedRecoveryBlobId() const;
+  // Returns the RecoveryInfo to save for the given recovery value, recording
+  // the committed recovery blob ID and, for programs over sessionized data,
+  // the run's window and whether the run has spent its budget.
+  RecoveryInfo CreateRecoveryInfo(std::string recovery_value) const;
 
   // Update the recovery blob ID to use for the next release operation.
   void SetRecoveryBlobId(std::string blob_id);
@@ -56,14 +75,18 @@ class PrivateState {
   std::optional<std::string> GetState() const;
 
   // Commit a new "update state" and return it for use in a release operation.
-  std::string CommitNewState();
+  absl::StatusOr<std::string> CommitNewState();
 
  protected:
   PrivateState(std::optional<std::string> initial_state,
-               BudgetState internal_state)
+               BudgetState internal_state,
+               std::optional<SessionizedConfig> sessionized,
+               std::optional<TimeBudget> time_budget)
       : committed_serialized_state_(std::move(initial_state)),
         internal_state_(std::move(internal_state)),
-        save_recovery_allowed_(!internal_state_.has_recovery_blob_id()) {}
+        save_recovery_allowed_(!internal_state_.has_recovery_blob_id()),
+        sessionized_(std::move(sessionized)),
+        time_budget_(std::move(time_budget)) {}
 
  private:
   // Each release operation produces a release token containing a "initial
@@ -83,6 +106,17 @@ class PrivateState {
   // recovery information may not be saved until the proper recovery information
   // is loaded.
   bool save_recovery_allowed_;
+
+  // Set for programs over sessionized data.
+  std::optional<SessionizedConfig> sessionized_;
+  // The time-based budget, for programs over sessionized data.
+  std::optional<TimeBudget> time_budget_;
+  // Whether this run has spent the budget for its window, for programs over
+  // sessionized data. Each run spends it on its first release.
+  bool budget_spent_ = false;
+  // The recovery blob id of this run, for programs over sessionized data. Each
+  // release commits it to the state, replacing the previous run's.
+  std::optional<std::string> run_recovery_blob_id_;
 };
 
 }  // namespace confidential_federated_compute::program_executor_tee
