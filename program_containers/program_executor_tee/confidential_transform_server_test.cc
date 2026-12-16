@@ -13,14 +13,23 @@
 // limitations under the License.
 #include <memory>
 #include <string>
+#include <utility>
 
+#include "absl/log/check.h"
 #include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
+#include "absl/status/statusor.h"
+#include "containers/crypto_test_utils.h"
 #include "fcp/base/random_token.h"
 #include "fcp/base/status_converters.h"
+#include "fcp/confidentialcompute/crypto.h"
 #include "fcp/confidentialcompute/private_state.h"
+#include "fcp/protos/confidentialcompute/blob_header.pb.h"
 #include "fcp/protos/confidentialcompute/confidential_transform.pb.h"
+#include "fcp/protos/confidentialcompute/construct_user_session.pb.h"
 #include "fcp/protos/confidentialcompute/program_executor_tee_config.pb.h"
 #include "gmock/gmock.h"
+#include "google/protobuf/any.pb.h"
 #include "grpcpp/client_context.h"
 #include "gtest/gtest.h"
 #include "program_executor_tee/program_context/cc/generate_checkpoint.h"
@@ -32,12 +41,21 @@ namespace confidential_federated_compute::program_executor_tee {
 
 namespace {
 
+using ::absl_testing::IsOk;
+using ::absl_testing::StatusIs;
+using ::fcp::confidential_compute::EncryptMessageResult;
+using ::fcp::confidential_compute::MessageEncryptor;
+using ::fcp::confidentialcompute::BlobHeader;
 using ::fcp::confidentialcompute::BlobMetadata;
+using ::fcp::confidentialcompute::EncryptedAssociatedMetadata;
 using ::fcp::confidentialcompute::InitializeRequest;
 using ::fcp::confidentialcompute::InitializeResponse;
+using ::fcp::confidentialcompute::PrivacyIdMetadata;
+using ::fcp::confidentialcompute::PrivacyUnitInput;
 using ::fcp::confidentialcompute::ProgramExecutorTeeInitializeConfig;
 using ::fcp::confidentialcompute::SessionRequest;
 using ::fcp::confidentialcompute::SessionResponse;
+using ::fcp::confidentialcompute::SessionTimeWindowMetadata;
 using ::fcp::confidentialcompute::WriteRequest;
 using ::grpc::StatusCode;
 using ::testing::HasSubstr;
@@ -192,6 +210,213 @@ TYPED_TEST(ProgramExecutorTeeTest, ValidStreamInitializeAndConfigureWithKms) {
   ASSERT_TRUE(stream->Write(session_request));
   ASSERT_TRUE(stream->Read(&session_response));
   ASSERT_TRUE(session_response.has_configure());
+}
+
+// Returns the key pair whose private key the tests below give the transform
+// as a decryption key, for encrypting privacy IDs.
+const std::pair<std::string, std::string>& PrivacyIdKeyPair() {
+  static const auto* key_pair = new std::pair<std::string, std::string>(
+      crypto_test_utils::GenerateKeyPair("privacy_id_key"));
+  return *key_pair;
+}
+
+// Returns a serialized PrivacyUnitInput for `privacy_id`, encrypted the way
+// ConstructUserSession does, with a time window of `length_seconds` starting at
+// `start_seconds`.
+std::string PrivacyUnitEntry(int64_t start_seconds, int64_t length_seconds,
+                             const std::string& privacy_id = "user_1") {
+  PrivacyIdMetadata privacy_id_metadata;
+  privacy_id_metadata.set_privacy_id(privacy_id);
+  BlobHeader header;
+  header.set_key_id("privacy_id_key");
+  std::string associated_data = header.SerializeAsString();
+  absl::StatusOr<EncryptMessageResult> encrypted =
+      MessageEncryptor().Encrypt(privacy_id_metadata.SerializeAsString(),
+                                 PrivacyIdKeyPair().first, associated_data);
+  CHECK_OK(encrypted);
+  PrivacyUnitInput input;
+  EncryptedAssociatedMetadata::Entry* entry = input.mutable_privacy_id();
+  google::protobuf::Any privacy_id_any;
+  privacy_id_any.PackFrom(privacy_id_metadata);
+  entry->set_type_url(privacy_id_any.type_url());
+  entry->set_ciphertext(encrypted->ciphertext);
+  entry->mutable_metadata()->set_compression_type(
+      BlobMetadata::COMPRESSION_TYPE_NONE);
+  BlobMetadata::HpkePlusAeadMetadata* hpke =
+      entry->mutable_metadata()->mutable_hpke_plus_aead_data();
+  hpke->set_ciphertext_associated_data(associated_data);
+  hpke->set_encrypted_symmetric_key(encrypted->encrypted_symmetric_key);
+  hpke->set_encapsulated_public_key(encrypted->encapped_key);
+  hpke->set_key_id("privacy_id_key");
+  hpke->mutable_kms_symmetric_key_associated_data()
+      ->mutable_associated_metadata()
+      ->PackFrom(header);
+  SessionTimeWindowMetadata* window = input.mutable_time_window_metadata();
+  window->mutable_session_window_start()->set_seconds(start_seconds);
+  window->mutable_session_window_end()->set_seconds(start_seconds +
+                                                    length_seconds);
+  return input.SerializeAsString();
+}
+
+// Returns an initialization config for a program over sessionized data with
+// one privacy unit, whose one-day window starting at `start_seconds` is also
+// the run's window.
+ProgramExecutorTeeInitializeConfig CreateSessionizedInitializeConfig(
+    int64_t start_seconds = 86400, int64_t length_seconds = 86400) {
+  ProgramExecutorTeeInitializeConfig init_config =
+      CreateProgramExecutorTeeInitializeConfig("my_program");
+  init_config.add_blob_ids(PrivacyUnitEntry(start_seconds, length_seconds));
+  return init_config;
+}
+
+// Returns config constraints for a program over sessionized data.
+fcp::confidentialcompute::ProgramExecutorTeeConfigConstraints
+CreateSessionizedConfigConstraints(
+    uint32_t access_budget = 1, uint64_t min_privacy_unit_window_minutes = 1440,
+    std::string program = "my_program") {
+  fcp::confidentialcompute::ProgramExecutorTeeConfigConstraints
+      config_constraints =
+          CreateProgramExecutorTeeConfigConstraints(std::move(program));
+  config_constraints.mutable_access_budget()->set_times(access_budget);
+  config_constraints.set_min_privacy_unit_window_minutes(
+      min_privacy_unit_window_minutes);
+  return config_constraints;
+}
+
+TYPED_TEST(ProgramExecutorTeeTest, ValidStreamInitializeSessionized) {
+  EXPECT_THAT(
+      this->InitializeWith(CreateSessionizedInitializeConfig(),
+                           CreateSessionizedConfigConstraints(), /*state=*/"",
+                           /*decryption_keys=*/{PrivacyIdKeyPair().second}),
+      IsOk());
+}
+
+TYPED_TEST(ProgramExecutorTeeTest, SessionizedRequiresLimitedAccessBudget) {
+  auto config_constraints =
+      CreateProgramExecutorTeeConfigConstraints("my_program");
+  config_constraints.set_min_privacy_unit_window_minutes(1440);
+  EXPECT_THAT(
+      this->InitializeWith(
+          CreateSessionizedInitializeConfig(), config_constraints,
+          /*state=*/"", /*decryption_keys=*/{PrivacyIdKeyPair().second}),
+      StatusIs(absl::StatusCode::kFailedPrecondition,
+               HasSubstr("limited access_budget")));
+}
+
+TYPED_TEST(ProgramExecutorTeeTest, SessionizedRejectsUnlimitedAccessBudget) {
+  auto config_constraints =
+      CreateProgramExecutorTeeConfigConstraints("my_program");
+  config_constraints.set_min_privacy_unit_window_minutes(1440);
+  config_constraints.mutable_access_budget();  // Unlimited.
+  EXPECT_THAT(
+      this->InitializeWith(
+          CreateSessionizedInitializeConfig(), config_constraints,
+          /*state=*/"", /*decryption_keys=*/{PrivacyIdKeyPair().second}),
+      StatusIs(absl::StatusCode::kFailedPrecondition,
+               HasSubstr("limited access_budget")));
+}
+
+TYPED_TEST(ProgramExecutorTeeTest, SessionizedRejectsZeroAccessBudget) {
+  EXPECT_THAT(
+      this->InitializeWith(
+          CreateSessionizedInitializeConfig(),
+          CreateSessionizedConfigConstraints(/*access_budget=*/0),
+          /*state=*/"", /*decryption_keys=*/{PrivacyIdKeyPair().second}),
+      StatusIs(absl::StatusCode::kFailedPrecondition,
+               HasSubstr("limited access_budget")));
+}
+
+TYPED_TEST(ProgramExecutorTeeTest, AccessBudgetRequiresMinAggWindow) {
+  auto config_constraints =
+      CreateProgramExecutorTeeConfigConstraints("my_program");
+  config_constraints.mutable_access_budget()->set_times(1);
+  EXPECT_THAT(this->InitializeWith(
+                  CreateProgramExecutorTeeInitializeConfig("my_program"),
+                  config_constraints),
+              StatusIs(absl::StatusCode::kFailedPrecondition,
+                       HasSubstr("without min_privacy_unit_window_minutes")));
+}
+
+TYPED_TEST(ProgramExecutorTeeTest, SessionizedRequiresPrivacyUnits) {
+  EXPECT_THAT(this->InitializeWith(
+                  CreateProgramExecutorTeeInitializeConfig("my_program"),
+                  CreateSessionizedConfigConstraints(), /*state=*/"",
+                  /*decryption_keys=*/{PrivacyIdKeyPair().second}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("at least one privacy unit")));
+}
+
+TYPED_TEST(ProgramExecutorTeeTest, SessionizedRejectsMalformedPrivacyUnit) {
+  ProgramExecutorTeeInitializeConfig init_config =
+      CreateSessionizedInitializeConfig();
+  init_config.add_blob_ids("not a PrivacyUnitInput");
+  EXPECT_THAT(
+      this->InitializeWith(init_config, CreateSessionizedConfigConstraints(),
+                           /*state=*/"",
+                           /*decryption_keys=*/{PrivacyIdKeyPair().second}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Failed to parse a PrivacyUnitInput")));
+}
+
+TYPED_TEST(ProgramExecutorTeeTest, PrivacyUnitWindowsMustBeMinuteAligned) {
+  EXPECT_THAT(this->InitializeWith(
+                  CreateSessionizedInitializeConfig(/*start_seconds=*/86401),
+                  CreateSessionizedConfigConstraints(), /*state=*/"",
+                  /*decryption_keys=*/{PrivacyIdKeyPair().second}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("minute-aligned")));
+}
+
+TYPED_TEST(ProgramExecutorTeeTest, SessionizedRejectsShortPrivacyUnitWindow) {
+  // Policy requires at least 1440 minutes (86400s), so a 3600s window must be
+  // rejected.
+  EXPECT_THAT(
+      this->InitializeWith(
+          CreateSessionizedInitializeConfig(/*start_seconds=*/86400,
+                                            /*length_seconds=*/3600),
+          CreateSessionizedConfigConstraints(
+              /*access_budget=*/1, /*min_privacy_unit_window_minutes=*/1440),
+          /*state=*/"", /*decryption_keys=*/{PrivacyIdKeyPair().second}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("shorter than min_privacy_unit_window_minutes")));
+}
+
+TYPED_TEST(ProgramExecutorTeeTest, SessionizedRejectsStateOfUploadProgram) {
+  BudgetState state;
+  state.set_counter(1);
+  state.set_recovery_blob_id("blob_id");
+  EXPECT_THAT(
+      this->InitializeWith(CreateSessionizedInitializeConfig(),
+                           CreateSessionizedConfigConstraints(),
+                           state.SerializeAsString(),
+                           /*decryption_keys=*/{PrivacyIdKeyPair().second}),
+      StatusIs(absl::StatusCode::kFailedPrecondition,
+               HasSubstr("belongs to a non-sessionized program")));
+}
+
+TYPED_TEST(ProgramExecutorTeeTest, UploadProgramRejectsSessionizedState) {
+  BudgetState state;
+  state.set_counter(1);
+  state.mutable_sessionized();
+  EXPECT_THAT(
+      this->InitializeWith(
+          CreateProgramExecutorTeeInitializeConfig("my_program"),
+          CreateProgramExecutorTeeConfigConstraints("my_program"),
+          state.SerializeAsString()),
+      StatusIs(absl::StatusCode::kFailedPrecondition,
+               HasSubstr("belongs to a program over sessionized data")));
+}
+
+TYPED_TEST(ProgramExecutorTeeTest, SessionizedRejectsOverlappingPrivacyUnits) {
+  ProgramExecutorTeeInitializeConfig init_config =
+      CreateSessionizedInitializeConfig();
+  init_config.add_blob_ids(PrivacyUnitEntry(86400 + 3600, 86400));
+  EXPECT_THAT(
+      this->InitializeWith(init_config, CreateSessionizedConfigConstraints(),
+                           /*state=*/"",
+                           /*decryption_keys=*/{PrivacyIdKeyPair().second}),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("overlapping windows")));
 }
 
 TYPED_TEST_SUITE(ProgramExecutorTeeSessionTest,
@@ -684,6 +909,240 @@ def trusted_program(external_handle):
       HasSubstr("Saving recovery information is unsupported if a previous "
                 "program execution previously released information but the "
                 "corresponding recovery information has not yet been loaded"));
+}
+
+TYPED_TEST(ProgramExecutorTeeSessionTest,
+           ValidFinalizeSessionizedWithBlobIdInputs) {
+  std::string entry_1 = PrivacyUnitEntry(/*start_seconds=*/0,
+                                         /*length_seconds=*/3600, "user_1");
+  std::string entry_2 = PrivacyUnitEntry(/*start_seconds=*/0,
+                                         /*length_seconds=*/3600, "user_2");
+  CHECK_OK(this->fake_data_read_write_service_.StoreEncryptedSessionForKms(
+      entry_1, "user_1", /*window_start_seconds=*/0,
+      /*window_end_seconds=*/3600,
+      BuildClientCheckpointFromInts({10, 20}, "my_key_name")));
+  CHECK_OK(this->fake_data_read_write_service_.StoreEncryptedSessionForKms(
+      entry_2, "user_2", /*window_start_seconds=*/0,
+      /*window_end_seconds=*/3600,
+      BuildClientCheckpointFromInts({30, 40}, "my_key_name")));
+
+  std::string program = R"(
+import struct
+
+FORMAT_STRING = '<i'
+
+def trusted_program(external_handle):
+  total = 0
+  for blob_id in external_handle.blob_ids:
+    tensor = external_handle.resolve_blob_id_to_tensor(blob_id, "my_key_name")
+    for unpacked_tuple in struct.iter_unpack(FORMAT_STRING, tensor.content):
+      total += unpacked_tuple[0]
+  external_handle.release_unencrypted(struct.pack(FORMAT_STRING, total), b"result")
+  )";
+
+  ASSERT_TRUE(
+      this->CreateSession(program, /*kms_private_state=*/"",
+                          /*blob_ids=*/{entry_1, entry_2},
+                          /*file_id_to_filepath=*/{},
+                          CreateSessionizedConfigConstraints(
+                              /*access_budget=*/1,
+                              /*min_privacy_unit_window_minutes=*/60, program),
+                          /*extra_decryption_keys=*/{PrivacyIdKeyPair().second})
+          .ok());
+
+  SessionRequest session_request;
+  SessionResponse session_response;
+  session_request.mutable_finalize();
+  ASSERT_TRUE(this->stream_->Write(session_request));
+  ASSERT_TRUE(this->stream_->Read(&session_response));
+  ASSERT_TRUE(session_response.has_finalize());
+
+  auto released_data = this->fake_data_read_write_service_.GetReleasedData();
+  int32_t result = 0;
+  std::memcpy(&result, released_data["result"].data(), sizeof(int32_t));
+  ASSERT_EQ(result, 100);
+
+  auto released_state_changes =
+      this->fake_data_read_write_service_.GetReleasedStateChanges();
+  ASSERT_FALSE(released_state_changes["result"].first.value().has_value());
+  BudgetState new_state;
+  ASSERT_TRUE(new_state.ParseFromString(
+      released_state_changes["result"].second.value()));
+  ASSERT_TRUE(new_state.has_sessionized());
+  ASSERT_TRUE(new_state.sessionized().has_time_budget());
+}
+
+TYPED_TEST(ProgramExecutorTeeSessionTest, SessionizedRejectsUndeclaredBlobId) {
+  std::string declared_entry = PrivacyUnitEntry(
+      /*start_seconds=*/0, /*length_seconds=*/3600, "user_1");
+  CHECK_OK(this->fake_data_read_write_service_.StoreEncryptedSessionForKms(
+      "undeclared_blob_id", "user_2", /*window_start_seconds=*/0,
+      /*window_end_seconds=*/3600,
+      BuildClientCheckpointFromInts({10, 20}, "my_key_name")));
+
+  // The program tries to resolve a valid encrypted session blob that was not
+  // declared in blob_ids at initialization time.
+  std::string program = R"(
+def trusted_program(external_handle):
+  external_handle.resolve_blob_id_to_tensor("undeclared_blob_id", "my_key_name")
+  )";
+
+  ASSERT_TRUE(
+      this->CreateSession(program, /*kms_private_state=*/"",
+                          /*blob_ids=*/{declared_entry},
+                          /*file_id_to_filepath=*/{},
+                          CreateSessionizedConfigConstraints(
+                              /*access_budget=*/1,
+                              /*min_privacy_unit_window_minutes=*/60, program),
+                          /*extra_decryption_keys=*/{PrivacyIdKeyPair().second})
+          .ok());
+
+  SessionRequest session_request;
+  SessionResponse session_response;
+  session_request.mutable_finalize();
+  ASSERT_TRUE(this->stream_->Write(session_request));
+  ASSERT_FALSE(this->stream_->Read(&session_response));
+  grpc::Status status = this->stream_->Finish();
+  ASSERT_EQ(status.error_code(), grpc::StatusCode::INTERNAL);
+  ASSERT_THAT(status.error_message(),
+              HasSubstr("not one of the run's privacy units"));
+}
+
+TYPED_TEST(ProgramExecutorTeeSessionTest,
+           SessionizedTimeBudgetEnforcedAcrossRuns) {
+  std::string program = R"(
+def trusted_program(external_handle):
+  external_handle.release_unencrypted(b"ok", b"result")
+  )";
+  auto constraints = CreateSessionizedConfigConstraints(
+      /*access_budget=*/1, /*min_privacy_unit_window_minutes=*/60, program);
+
+  // Run 1: two privacy units with staggered windows [0, 3600) and [1800, 5400)
+  // have a bounding run window of [0, 5400), spending the single budget unit
+  // across [0, 5400).
+  ASSERT_TRUE(
+      this->CreateSession(program, /*kms_private_state=*/"",
+                          /*blob_ids=*/
+                          {PrivacyUnitEntry(0, 3600, "user_1"),
+                           PrivacyUnitEntry(1800, 3600, "user_2")},
+                          /*file_id_to_filepath=*/{}, constraints,
+                          /*extra_decryption_keys=*/{PrivacyIdKeyPair().second})
+          .ok());
+  SessionRequest session_request;
+  SessionResponse session_response;
+  session_request.mutable_finalize();
+  ASSERT_TRUE(this->stream_->Write(session_request));
+  ASSERT_TRUE(this->stream_->Read(&session_response));
+  ASSERT_TRUE(session_response.has_finalize());
+
+  std::string kms_state =
+      this->fake_data_read_write_service_.GetReleasedStateChanges()["result"]
+          .second.value();
+
+  // Run 2: window [3600, 7200) overlaps user_2's [1800, 5400) portion of Run
+  // 1's bounding window [0, 5400) and must fail on release.
+  ASSERT_TRUE(
+      this->CreateSession(program, kms_state,
+                          /*blob_ids=*/{PrivacyUnitEntry(3600, 3600, "user_1")},
+                          /*file_id_to_filepath=*/{}, constraints,
+                          /*extra_decryption_keys=*/{PrivacyIdKeyPair().second})
+          .ok());
+  session_request.Clear();
+  session_request.mutable_finalize();
+  ASSERT_TRUE(this->stream_->Write(session_request));
+  session_response.Clear();
+  ASSERT_FALSE(this->stream_->Read(&session_response));
+  grpc::Status status = this->stream_->Finish();
+  ASSERT_EQ(status.error_code(), grpc::StatusCode::INTERNAL);
+  ASSERT_THAT(status.error_message(), HasSubstr("budget"));
+
+  // Run 3: disjoint window [5400, 9000) still has budget and succeeds.
+  ASSERT_TRUE(
+      this->CreateSession(program, kms_state,
+                          /*blob_ids=*/{PrivacyUnitEntry(5400, 3600, "user_1")},
+                          /*file_id_to_filepath=*/{}, constraints,
+                          /*extra_decryption_keys=*/{PrivacyIdKeyPair().second})
+          .ok());
+  session_request.Clear();
+  session_request.mutable_finalize();
+  ASSERT_TRUE(this->stream_->Write(session_request));
+  session_response.Clear();
+  ASSERT_TRUE(this->stream_->Read(&session_response));
+  ASSERT_TRUE(session_response.has_finalize());
+}
+
+TYPED_TEST(ProgramExecutorTeeSessionTest,
+           SessionizedRecoveryAcrossSameAndDifferentWindows) {
+  std::string program = R"(
+def trusted_program(external_handle):
+  recovery_val = external_handle.restore_recovery_info("recovery_key")
+  start_index = int(recovery_val.decode()) + 1 if recovery_val is not None else 0
+  for i in range(start_index, 3):
+    external_handle.save_recovery_info(
+        str(i).encode(), "recovery_key", [(f"value_{i}".encode(), f"key_{i}")]
+    )
+    if i == 1:
+      raise Exception("Simulated interruption")
+  )";
+  auto constraints = CreateSessionizedConfigConstraints(
+      /*access_budget=*/1, /*min_privacy_unit_window_minutes=*/60, program);
+
+  // Run 1 on [0, 3600): saves recovery info and releases key_0, key_1, then
+  // fails with a simulated interruption.
+  ASSERT_TRUE(
+      this->CreateSession(program, /*kms_private_state=*/"",
+                          /*blob_ids=*/{PrivacyUnitEntry(0, 3600, "user_1")},
+                          /*file_id_to_filepath=*/{}, constraints,
+                          /*extra_decryption_keys=*/{PrivacyIdKeyPair().second})
+          .ok());
+  SessionRequest session_request;
+  SessionResponse session_response;
+  session_request.mutable_finalize();
+  ASSERT_TRUE(this->stream_->Write(session_request));
+  ASSERT_FALSE(this->stream_->Read(&session_response));
+  grpc::Status status = this->stream_->Finish();
+  ASSERT_EQ(status.error_code(), grpc::StatusCode::INTERNAL);
+  ASSERT_THAT(status.error_message(), HasSubstr("Simulated interruption"));
+
+  std::string kms_state =
+      this->fake_data_read_write_service_.GetReleasedStateChanges()["key_1"]
+          .second.value();
+
+  // Run 2 on a DIFFERENT window [3600, 7200) must not be allowed to restore
+  // recovery info saved for [0, 3600).
+  ASSERT_TRUE(
+      this->CreateSession(program, kms_state,
+                          /*blob_ids=*/{PrivacyUnitEntry(3600, 3600, "user_1")},
+                          /*file_id_to_filepath=*/{}, constraints,
+                          /*extra_decryption_keys=*/{PrivacyIdKeyPair().second})
+          .ok());
+  session_request.Clear();
+  session_request.mutable_finalize();
+  ASSERT_TRUE(this->stream_->Write(session_request));
+  session_response.Clear();
+  ASSERT_FALSE(this->stream_->Read(&session_response));
+  status = this->stream_->Finish();
+  ASSERT_EQ(status.error_code(), grpc::StatusCode::INTERNAL);
+  ASSERT_THAT(status.error_message(),
+              HasSubstr("does not match the expected state for recovery"));
+
+  // Run 3 on the SAME window [0, 3600) restores recovery info and finishes
+  // key_2 without double-spending the single budget unit.
+  ASSERT_TRUE(
+      this->CreateSession(program, kms_state,
+                          /*blob_ids=*/{PrivacyUnitEntry(0, 3600, "user_1")},
+                          /*file_id_to_filepath=*/{}, constraints,
+                          /*extra_decryption_keys=*/{PrivacyIdKeyPair().second})
+          .ok());
+  session_request.Clear();
+  session_request.mutable_finalize();
+  ASSERT_TRUE(this->stream_->Write(session_request));
+  session_response.Clear();
+  ASSERT_TRUE(this->stream_->Read(&session_response));
+  ASSERT_TRUE(session_response.has_finalize());
+
+  auto released_data = this->fake_data_read_write_service_.GetReleasedData();
+  ASSERT_EQ(released_data["key_2"], "value_2");
 }
 
 }  // namespace

@@ -251,7 +251,10 @@ class ProgramExecutorTeeSessionTest : public ProgramExecutorTeeTest<T> {
   absl::Status CreateSession(
       std::string program, std::string kms_private_state = "",
       std::vector<std::string> blob_ids = {},
-      std::map<std::string, std::string> file_id_to_filepath = {}) {
+      std::map<std::string, std::string> file_id_to_filepath = {},
+      std::optional<ProgramExecutorTeeConfigConstraints> config_constraints =
+          std::nullopt,
+      std::vector<std::string> extra_decryption_keys = {}) {
     if (this->server_) {
       this->server_->Shutdown();
     }
@@ -303,9 +306,13 @@ class ProgramExecutorTeeSessionTest : public ProgramExecutorTeeTest<T> {
     protected_response.add_decryption_keys(
         fake_data_read_write_service_.GetInputPublicPrivateKeyPair().second);
     protected_response.add_decryption_keys(recovery_key_pair.second);
+    for (const std::string& key : extra_decryption_keys) {
+      protected_response.add_decryption_keys(key);
+    }
     AuthorizeConfidentialTransformResponse::AssociatedData associated_data;
     associated_data.mutable_config_constraints()->PackFrom(
-        CreateProgramExecutorTeeConfigConstraints(program));
+        config_constraints.value_or(
+            CreateProgramExecutorTeeConfigConstraints(program)));
     associated_data.add_authorized_logical_pipeline_policies_hashes(
         "access_policy_hash");
     associated_data.set_cluster_public_key(
