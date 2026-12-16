@@ -370,7 +370,7 @@ TEST_F(FnTest, EmitEncryptedReplacesInputEncryptedAssociatedMetadata) {
   EXPECT_EQ(encrypted.entries(0).ciphertext(), "encrypted_1_");
 }
 
-TEST_F(FnTest, EmitEncryptedDropsInputEncryptedAssociatedMetadata) {
+TEST_F(FnTest, EmitEncryptedPreservesInputEncryptedAssociatedMetadata) {
   AssociatedMetadata input_metadata = CreateMetadata("blob_id", "key_id");
   EncryptedAssociatedMetadata input_encrypted;
   input_encrypted.add_entries()->set_ciphertext("input_ciphertext");
@@ -381,24 +381,17 @@ TEST_F(FnTest, EmitEncryptedDropsInputEncryptedAssociatedMetadata) {
       .WillOnce(
           DoAll(SaveAssociatedMetadataArg<2>(&emitted_metadata), Return(true)));
 
-  // Nothing is staged, but the input's EncryptedAssociatedMetadata still isn't
-  // passed through; the rest of the input's metadata is.
+  // Nothing is staged, so the input's EncryptedAssociatedMetadata is preserved
+  // alongside the rest of the input's associated metadata.
   EXPECT_TRUE(fn_context.EmitEncrypted(0, Session::KV("output_data")));
-  ASSERT_EQ(emitted_metadata.metadata_size(), 1);
+  ASSERT_EQ(emitted_metadata.metadata_size(), 2);
   BlobHeader header;
   ASSERT_TRUE(emitted_metadata.metadata(0).UnpackTo(&header));
   EXPECT_EQ(header.blob_id(), "blob_id");
-}
-
-TEST_F(FnTest, EmitEncryptedWithOnlyInputEncryptedAssociatedMetadata) {
-  AssociatedMetadata input_metadata;
-  input_metadata.add_metadata()->PackFrom(EncryptedAssociatedMetadata());
-  Fn::FnContext fn_context(mock_context_, std::move(input_metadata));
-  // Without the input's EncryptedAssociatedMetadata there's no associated
-  // metadata left, so the blob is emitted without any.
-  EXPECT_CALL(mock_context_, EmitEncrypted(0, _)).WillOnce(Return(true));
-
-  EXPECT_TRUE(fn_context.EmitEncrypted(0, Session::KV("output_data")));
+  EncryptedAssociatedMetadata encrypted =
+      GetEncryptedAssociatedMetadata(emitted_metadata);
+  ASSERT_EQ(encrypted.entries_size(), 1);
+  EXPECT_EQ(encrypted.entries(0).ciphertext(), "input_ciphertext");
 }
 
 TEST_F(FnTest, EmitEncryptedFailsIfEncryptedAssociatedMetadataFails) {

@@ -76,12 +76,15 @@ bool Fn::FnContext::EmitEncrypted(int reencryption_key_index, Session::KV kv) {
       *entry->mutable_metadata() = std::move(encrypted->metadata);
     }
   }
-  // Any EncryptedAssociatedMetadata carried over from an input describes that
-  // input, not this output, so it's never passed through.
+  // If new encrypted associated metadata was staged, replace any
+  // EncryptedAssociatedMetadata carried over from an input. Otherwise, preserve
+  // any input EncryptedAssociatedMetadata alongside the rest of
+  // associated_metadata_ so intermediate 1-to-1 stages (e.g., BatchedInference)
+  // can forward encrypted metadata without holding its encryption key.
   AssociatedMetadata associated_metadata = associated_metadata_;
-  FnContext::MetadataView<AssociatedMetadata> view(associated_metadata);
-  view.Remove<EncryptedAssociatedMetadata>();
   if (encrypted_associated_metadata.entries_size() > 0) {
+    FnContext::MetadataView<AssociatedMetadata> view(associated_metadata);
+    view.Remove<EncryptedAssociatedMetadata>();
     view.Pack(encrypted_associated_metadata);
   }
   if (associated_metadata.metadata_size() > 0) {
