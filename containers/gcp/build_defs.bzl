@@ -99,29 +99,11 @@ expected_image_digest: "{digest}"
             progress_message = "Generating policy (%s)" % ctx.attr.verifier_type,
         )
     else:
-        # No digest, no registry — generate policy without digest check.
-        content = """verifier_type: {type}
-allow_debug: false
-skip_secboot: false
-max_sw_tcb_age_days: {max_sw_age}
-max_hw_tcb_age_days: {max_hw_age}
-min_sw_tcb_date: "{min_sw_date}"
-min_hw_tcb_date: "{min_hw_date}"
-expected_project_id: ""
-expected_service_account: ""
-min_swversion: "{min_swversion}"
-""".format(
-            type = ctx.attr.verifier_type,
-            min_sw_date = min_sw_date,
-            min_hw_date = min_hw_date,
-            max_sw_age = max_sw_age,
-            max_hw_age = max_hw_age,
-            min_swversion = min_swversion,
-        )
-
-        # buildifier: disable=print
-        print("Generating policy (%s) [no digest check]:\n%s" % (ctx.attr.verifier_type, content))
-        ctx.actions.write(output = out, content = content)
+        # Neither a digest nor a registry: there is nothing to pin the server
+        # image to, and the client rejects a policy without an expected image
+        # digest.
+        fail("generate_policy needs registry_file or --//:server_digest to " +
+             "populate expected_image_digest.")
 
     return [DefaultInfo(files = depset([out]))]
 
@@ -134,7 +116,8 @@ generate_policy = rule(
         "verifier_type": attr.string(mandatory = True, values = ["ITA", "GCA"]),
         "registry_file": attr.label(
             allow_single_file = [".json"],
-            doc = "server_image_registry.json for auto-populating digests.",
+            doc = "server_image_registry.json for auto-populating digests. " +
+                  "Required unless --//:server_digest is set.",
         ),
         "server_model": attr.label(
             doc = "Build flag to filter registry by model name.",
@@ -174,7 +157,7 @@ def define_load_runner(variant, image_and_tag, name = None):
         outs = ["load_and_print_digest_" + variant + ".sh"],
         cmd = """
             set -e # Exit on error
-            TARBALL_SCRIPT=$(location :{variant}_tarball)
+            TARBALL_SCRIPT=$(execpath :{variant}_tarball)
             IMAGE_TAG="{image_and_tag}"
 
             # --- STEP 1: Execute the oci_load script ---

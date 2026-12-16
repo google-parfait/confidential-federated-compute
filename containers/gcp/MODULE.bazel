@@ -75,6 +75,7 @@ bazel_dep(name = "curl", version = "8.23.0")
 bazel_dep(name = "aspect_bazel_lib", version = "2.22.5")
 bazel_dep(name = "rules_cuda")
 bazel_dep(name = "googleapis", version = "0.0.0-20261103-57aa4dbc", repo_name = "com_google_googleapis")
+bazel_dep(name = "googletest", version = "1.18.0.bcr.1")
 
 # `oak` must be declared before `rules_rust` so that Oak's registered Rust
 # toolchains take precedence over rules_rust's default 2021 toolchain during

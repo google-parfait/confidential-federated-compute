@@ -61,6 +61,8 @@ message AttestationPolicy {
   string expected_service_account = 8;
   // Expected SHA-256 digest(s) of the server container image.
   // Multiple digests can be specified to accept any of them during attestation.
+  // At least one digest is required: the verifier rejects a policy without one
+  // instead of accepting any image.
   // Populated from server_image_registry.json at build time.
   repeated string expected_image_digest = 9;
 

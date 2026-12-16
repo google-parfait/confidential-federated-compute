@@ -3,7 +3,9 @@
 Filters registry entries by model and attestation flavor, then writes a policy
 file with the matching digests. Every matching entry in the registry is
 included: expiry of old server images is handled when the registry is updated
-(see update_server_registry.py), not here.
+(see update_server_registry.py), not here. If no entry matches, the script fails
+instead of writing a policy without an expected image digest, which the client
+would reject.
 
 This script must be a pure function of its inputs (the registry file and the
 command-line flags). In particular it must not consult the wall clock: it runs
@@ -29,7 +31,7 @@ import json
 import sys
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Generate attestation policy from server image registry.")
     parser.add_argument("--registry", required=True,
@@ -53,7 +55,7 @@ def main():
                         help="Maximum hardware TCB age in days.")
     parser.add_argument("--min_swversion", default="",
                         help="Minimum Confidential Space image version.")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     with open(args.registry) as f:
         registry = json.load(f)
@@ -66,6 +68,14 @@ def main():
         if args.attestation and entry.get("attestation") != args.attestation:
             continue
         digests.append(entry["digest"])
+
+    # A policy without an expected image digest wouldn't pin the server image,
+    # so fail the build rather than write one.
+    if not digests:
+        sys.exit(
+            f"ERROR: No server image in {args.registry} matches "
+            f"model='{args.model}' and attestation='{args.attestation}'. "
+            "Refusing to generate a policy without an expected image digest.")
 
     with open(args.output, "w") as f:
         f.write(f"verifier_type: {args.verifier_type}\n")

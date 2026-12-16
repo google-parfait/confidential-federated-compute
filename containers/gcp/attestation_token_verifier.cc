@@ -717,30 +717,28 @@ absl::Status AttestationTokenVerifierImpl::EnforcePolicy(
                            claims.token_issuance_time, "HW TCB Date");
   if (!status.ok()) return status;
 
-  // 6. Workload Measurement: Final integrity check on container.
-  if (policy_.expected_image_digest_size() > 0) {
-    if (!claims.image_digest.ok()) {
-      return absl::PermissionDeniedError(
-          "Policy violation: Failed to get image digest claim.");
-    }
-    bool found = false;
-    for (const auto& d : policy_.expected_image_digest()) {
-      if (*claims.image_digest == d) {
-        found = true;
-        break;
-      }
-    }
-    if (!found) {
-      return absl::PermissionDeniedError(
-          absl::StrCat("Policy violation: Image digest '", *claims.image_digest,
-                       "' not in approved set of ",
-                       policy_.expected_image_digest_size(), " digest(s)."));
-    }
-    LOG(INFO) << "  [PASS] Image digest matches one of "
-              << policy_.expected_image_digest_size() << " approved digest(s).";
-  } else {
-    LOG(INFO) << "  [INFO] Image digest check skipped by policy.";
+  // 6. Workload Measurement: Final integrity check on container. The policy
+  // always lists at least one digest (see CreateAttestationTokenVerifier), so
+  // there is no way to skip this check.
+  if (!claims.image_digest.ok()) {
+    return absl::PermissionDeniedError(
+        "Policy violation: Failed to get image digest claim.");
   }
+  bool found = false;
+  for (const auto& d : policy_.expected_image_digest()) {
+    if (*claims.image_digest == d) {
+      found = true;
+      break;
+    }
+  }
+  if (!found) {
+    return absl::PermissionDeniedError(
+        absl::StrCat("Policy violation: Image digest '", *claims.image_digest,
+                     "' not in approved set of ",
+                     policy_.expected_image_digest_size(), " digest(s)."));
+  }
+  LOG(INFO) << "  [PASS] Image digest matches one of "
+            << policy_.expected_image_digest_size() << " approved digest(s).";
 
   // 7. Confidential Space Identity: Hard-coded invariants.
   // These are not parameterized — a valid production CS VM always has these.
@@ -856,6 +854,13 @@ absl::Status AttestationTokenVerifierImpl::CheckStringMatch(
 absl::StatusOr<std::unique_ptr<AttestationTokenVerifier>>
 CreateAttestationTokenVerifier(const AttestationPolicy& attestation_policy,
                                const std::string& jwks_payload, bool dump_jwt) {
+  // The image digests are what pin the server workload. Without any, the
+  // verifier would accept any Confidential Space workload that passes the
+  // platform checks, so treat an empty list as a configuration error.
+  if (attestation_policy.expected_image_digest_size() == 0) {
+    return absl::InvalidArgumentError(
+        "Attestation policy must list at least one expected_image_digest.");
+  }
   auto jwt_status = crypto::tink::JwtSignatureRegister();
   if (!jwt_status.ok()) {
     return absl::InternalError(

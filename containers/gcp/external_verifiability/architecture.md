@@ -175,7 +175,7 @@ two containers. It is generated at client build time from
 | `verifier_type` | Must be `ITA` (Intel Trust Authority) |
 | `allow_debug` | Must be `false` — no debug Confidential Space images |
 | `skip_secboot` | Must be `false` — Secure Boot must be enforced |
-| `expected_image_digest` | SHA-256 manifest digest(s) of approved server images |
+| `expected_image_digest` | SHA-256 manifest digest(s) of approved server images. At least one is required: the client build and the client itself reject a policy without one |
 | `expected_project_id` | GCP project that hosts the server (optional) |
 | `expected_service_account` | Service account identity of the server VM (optional) |
 | `max_sw_tcb_age_days` | Maximum age of the software TCB |

@@ -17,7 +17,7 @@ load("@com_google_protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
 load("@com_google_protobuf//bazel:py_proto_library.bzl", "py_proto_library")
 load("@oak//bazel:defs.bzl", "oci_runtime_bundle")
 load("@pip//:requirements.bzl", "requirement")
-load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("@rules_oci//oci:defs.bzl", "oci_image")
 load("@rules_pkg//pkg:install.bzl", "pkg_install")
 load("@rules_pkg//pkg:mappings.bzl", "pkg_files")
@@ -59,6 +59,12 @@ compile_pip_requirements(
 py_binary(
     name = "generate_policy",
     srcs = ["generate_policy.py"],
+)
+
+py_test(
+    name = "generate_policy_test",
+    srcs = ["generate_policy_test.py"],
+    deps = [":generate_policy"],
 )
 
 py_binary(
@@ -259,6 +265,25 @@ cc_library(
         "@oak//proto/attestation:evidence_cc_proto",
         "@oak//proto/attestation:verification_cc_proto",
         "@oak//proto/session:messages_cc_proto",
+    ],
+)
+
+cc_test(
+    name = "attestation_token_verifier_test",
+    srcs = ["attestation_token_verifier_test.cc"],
+    deps = [
+        ":attestation_policy_cc_proto",
+        ":attestation_token_verifier_cc",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:status_matchers",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_tink//tink:keyset_handle",
+        "@com_google_tink//tink/config:global_registry",
+        "@com_google_tink//tink/jwt:jwk_set_converter",
+        "@com_google_tink//tink/jwt:jwt_key_templates",
+        "@com_google_tink//tink/jwt:jwt_signature_config",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
     ],
 )
 
