@@ -72,7 +72,7 @@ local_path_override(
 
 archive_override(
     module_name = "federated-compute",
-    integrity = "sha256-8PGmbhCl95ySUvwidkilbiZl/1uC7vkoahQOY5vpITY=",
+    integrity = "sha256-FdsQZRJufPnWn+Cicc/ODi4egxzF5tcqbvphn+mOVow=",
     patch_cmds = [
         "sed -i 's|@pypi//jax_privacy|@@//third_party/jax_privacy|g' fcp/confidentialcompute/python/BUILD",
         "sed -i 's|\"@pypi//tensorflow\"|\"@pypi//tensorflow_cpu\"|g' fcp/confidentialcompute/python/BUILD",
@@ -82,8 +82,8 @@ archive_override(
     patches = [
         "@@confidential-federated-compute+//third_party/federated_compute:libcppbor.patch",
     ],
-    strip_prefix = "federated-compute-558b224277370a7356e5f2458888e1247e3d566c",
-    urls = ["https://github.com/google-parfait/federated-compute/archive/558b224277370a7356e5f2458888e1247e3d566c.tar.gz"],
+    strip_prefix = "federated-compute-e86014c38a36042ed4d130028f1a6427fe2860fa",
+    urls = ["https://github.com/google-parfait/federated-compute/archive/e86014c38a36042ed4d130028f1a6427fe2860fa.tar.gz"],
 )
 
 archive_override(
