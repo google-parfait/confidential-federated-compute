@@ -5,9 +5,9 @@
 > not ready for production use. See [Status and limitations](#status-and-limitations).
 
 An Oak Containers application that runs untrusted, closed-source code once per
-record, each time in a fresh [gVisor](https://gvisor.dev) sandbox. The code can
-be any Linux root filesystem, for example a Python application with native
-dependencies. This container, the enforcer, is open source and can be
+privacy unit, each time in a fresh [gVisor](https://gvisor.dev) sandbox. The
+code can be any Linux root filesystem, for example a Python application with
+native dependencies. This container, the enforcer, is open source and can be
 attested. The customer code it runs doesn't need to be.
 
 ## How it works
@@ -21,19 +21,45 @@ attested. The customer code it runs doesn't need to be.
    - a read-only root;
    - a tmpfs `/tmp`;
    - no network.
-2. **Per record.** Each input is a Federated Compute checkpoint whose string
-   tensor `data` holds records. `DoFn::Do` runs the program once per record
-   with `runsc run`, each time in a fresh sandbox. It uses the systrap platform
-   because a confidential VM has no KVM. The record goes to the program's
-   stdin.
-3. **Output.** Each input produces one checkpoint, whose string tensor `data`
-   holds the stdout of every run that succeeded. A run that fails, times out,
-   or writes more than 1 MiB contributes nothing. The output is encrypted with
-   the first reencryption key, so only the pipeline's next node can read it.
+2. **Per privacy unit.** Each input is one whole privacy unit, a user session
+   as ConstructUserSession emits it: a Federated Compute checkpoint with all
+   the unit's records in its string tensor `data`, and the unit's
+   `PrivacyIdMetadata` in its protected metadata. `DoFn::Do` fails any input
+   without that metadata, so no sandbox sees more than one privacy unit. It
+   runs the program once per input with `runsc run`, in a fresh sandbox, on the
+   systrap platform because a confidential VM has no KVM. The program reads the
+   records as a serialized `GvisorUnitInput` from stdin.
+3. **Output.** The program writes its outputs, any number of them, as a
+   serialized `GvisorUnitOutput` to stdout. Each input produces one
+   checkpoint, whose string tensor `data` holds those outputs. If the program
+   fails, times out, exceeds a limit, or writes anything else, the checkpoint
+   holds no outputs, and the container counts the unit as `gvisor-unit-failed`
+   instead of `gvisor-unit-ok`. The output is encrypted with the first
+   reencryption key, so only the pipeline's next node can read it.
 
-The container never parses the records or the outputs. What the bytes mean is
-up to the customer's program and the stages around this one. For example,
-FedSQL can read the output as a table with a single `data` column.
+`GvisorUnitInput` and `GvisorUnitOutput` are in
+[`gvisor_config.proto`](https://github.com/google-parfait/federated-compute/blob/main/fcp/protos/confidentialcompute/gvisor_config.proto):
+for each record or output, the byte `0x0A`, the length as a varint, then the
+bytes.
+
+The container never parses the records or the outputs themselves. What the
+bytes mean is up to the customer's program and the stages around this one. For
+example, FedSQL can read the output as a table with a single `data` column.
+
+## Configuration
+
+The container's configuration is an optional
+`GvisorContainerInitializeConfiguration`, which sets the limits on each run. The
+container uses a default for any limit that it leaves unset:
+
+- `unit_timeout_seconds`: how long the program may run on one privacy unit.
+  Default: 600.
+- `max_output_bytes`: the bytes the program may write to stdout. Default:
+  16 MiB.
+- `max_outputs`: the outputs the program may emit. Default: 10,000.
+- `max_input_bytes`: the size of a privacy unit's `GvisorUnitInput`. The
+  container doesn't run the program on a larger unit. Default: no limit other
+  than protobuf's 2 GiB maximum message size.
 
 ## Privileges
 
@@ -62,7 +88,7 @@ How they're scoped:
 ```sh
 cd containers/gvisor
 bazelisk build -c opt //:oci_runtime_bundle
-bazelisk test //:process_runner_test
+bazelisk test //:gvisor_do_fn_test //:process_runner_test
 ```
 
 The container has its own Bazel module. It pins the gVisor release in
@@ -74,20 +100,21 @@ The container has its own Bazel module. It pins the gVisor release in
   tensor names, the entrypoint should come from a configuration.
 - **Fixed tensor name.** Records come in and go out in the `data` tensor, as
   in other containers such as sentence_transformers. The input and output
-  tensor names should come from a configuration, which needs a new config
-  proto in the federated-compute repository first.
-- **Failures are silent.** The program's stderr never leaves the sandbox. The
-  per-run counters `gvisor-unit-ok` and `gvisor-unit-failed`, which are
-  visible outside the TEE, are the only sign that a run failed.
-- **Cold start per record.** Every record starts a cold sandbox, which took
-  0.3–0.4 s in our tests.
+  tensor names should come from the configuration.
+- **Failures show only as counters.** The container counts each privacy unit's
+  run as `gvisor-unit-ok` or `gvisor-unit-failed`. The host sees the counters
+  after every write, so it learns whether each unit's run failed, like it sees
+  the size and timing of each output. Why a run failed stays in the sandbox,
+  with the program's stderr: debug programs locally, or with test data in a
+  test pipeline.
+- **Cold start per privacy unit.** Every privacy unit starts a cold sandbox,
+  which took 0.3–0.4 s in our tests, plus the program's own startup.
   - gVisor's checkpoint/restore could reuse a snapshot taken before any input
     arrives. That measured about 0.13 s locally, but it isn't wired in.
   - It requires non-rootless runsc.
   - In-process random number generators would have to be reseeded for every
-    record.
-- **Limits.** There's no per-record memory limit, and the per-record deadline
-  is 2 minutes.
+    privacy unit.
+- **Limits.** There's no memory limit per privacy unit.
 - **Deprecated bundle rule.** The container uses Oak's deprecated
   `oci_runtime_bundle` rule, because its replacement, `app_bundle`, can't add
   capabilities yet.

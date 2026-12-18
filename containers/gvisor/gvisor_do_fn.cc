@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -45,6 +46,8 @@
 #include "containers/fns/fn.h"
 #include "containers/fns/fn_factory.h"
 #include "containers/session.h"
+#include "fcp/protos/confidentialcompute/construct_user_session.pb.h"
+#include "fcp/protos/confidentialcompute/gvisor_config.pb.h"
 #include "google/protobuf/message.h"
 #include "google/protobuf/text_format.h"
 #include "gvisor_report.pb.h"
@@ -62,6 +65,10 @@ using ::confidential_federated_compute::fns::DoFn;
 using ::confidential_federated_compute::fns::Fn;
 using ::confidential_federated_compute::fns::FnFactory;
 using ::confidential_federated_compute::fns::WriteConfigurationMap;
+using ::fcp::confidentialcompute::GvisorContainerInitializeConfiguration;
+using ::fcp::confidentialcompute::GvisorUnitInput;
+using ::fcp::confidentialcompute::GvisorUnitOutput;
+using ::fcp::confidentialcompute::PrivacyIdMetadata;
 using ::tensorflow_federated::aggregation::CheckpointBuilder;
 using ::tensorflow_federated::aggregation::CheckpointParser;
 using ::tensorflow_federated::aggregation::DT_STRING;
@@ -76,9 +83,11 @@ constexpr char kBsdtarPath[] = "/usr/bin/bsdtar";
 constexpr char kTruePath[] = "/bin/true";
 constexpr char kWorkDir[] = "/tmp/gvisor";
 constexpr absl::Duration kSetupTimeout = absl::Minutes(5);
-constexpr absl::Duration kUnitTimeout = absl::Minutes(2);
 constexpr size_t kMaxReportedBytes = 16384;
-constexpr size_t kMaxUnitOutputBytes = 1 << 20;
+// Defaults for the limits that the configuration leaves unset.
+constexpr absl::Duration kDefaultUnitTimeout = absl::Minutes(10);
+constexpr size_t kDefaultMaxOutputBytes = 16 << 20;  // 16 MiB.
+constexpr size_t kDefaultMaxOutputs = 10000;
 // The string tensor that holds the records, in the input and in the output,
 // like in other containers (for example sentence_transformers).
 // TODO: Take the tensor names from the configuration.
@@ -224,7 +233,7 @@ std::vector<std::string> RunscBaseArgs(const std::string& state_dir) {
 
 // The sandbox environment shared by all DoFn instances. Thread-safe: every
 // run uses a unique container ID.
-class GvisorRunner {
+class GvisorRunner : public ProgramRunner {
  public:
   static absl::StatusOr<std::shared_ptr<GvisorRunner>> Create(
       const std::string& layer_path) {
@@ -233,16 +242,15 @@ class GvisorRunner {
     return runner;
   }
 
-  // Runs the program once in a fresh sandbox, with `input` as its stdin.
-  // Returns its stdout if it exited with status 0 before the deadline and
-  // didn't write more than the output limit.
-  std::optional<std::string> RunUnit(absl::string_view input) {
+  std::optional<std::string> Run(absl::string_view input,
+                                 absl::Duration timeout,
+                                 size_t max_output_bytes) override {
     std::string id = absl::StrCat("unit-", next_id_.fetch_add(1));
     std::vector<std::string> argv = RunscBaseArgs(state_dir_);
     argv.insert(argv.end(),
                 {"run", absl::StrCat("--bundle=", bundle_dir_), id});
     absl::StatusOr<ProcessResult> result =
-        RunProcess(argv, input, kUnitTimeout, kMaxUnitOutputBytes);
+        RunProcess(argv, input, timeout, max_output_bytes);
     // Best-effort cleanup of any leftover sandbox state.
     std::vector<std::string> delete_argv = RunscBaseArgs(state_dir_);
     delete_argv.insert(delete_argv.end(), {"delete", "--force", id});
@@ -314,29 +322,57 @@ class GvisorRunner {
   std::atomic<int64_t> next_id_{0};
 };
 
+// The limits on one run of the program, which handles one privacy unit.
+struct UnitLimits {
+  absl::Duration timeout;
+  size_t max_output_bytes;
+  size_t max_outputs;
+  size_t max_input_bytes;  // 0 means no limit.
+};
+
+UnitLimits GetUnitLimits(const GvisorContainerInitializeConfiguration& config) {
+  UnitLimits limits;
+  limits.timeout = config.unit_timeout_seconds() > 0
+                       ? absl::Seconds(config.unit_timeout_seconds())
+                       : kDefaultUnitTimeout;
+  limits.max_output_bytes = config.max_output_bytes() > 0
+                                ? config.max_output_bytes()
+                                : kDefaultMaxOutputBytes;
+  limits.max_outputs =
+      config.max_outputs() > 0 ? config.max_outputs() : kDefaultMaxOutputs;
+  limits.max_input_bytes = config.max_input_bytes();
+  return limits;
+}
+
 class GvisorDoFn : public DoFn {
  public:
-  explicit GvisorDoFn(std::shared_ptr<GvisorRunner> runner)
-      : runner_(std::move(runner)) {}
+  GvisorDoFn(std::shared_ptr<ProgramRunner> runner, UnitLimits limits)
+      : runner_(std::move(runner)), limits_(limits) {}
 
   absl::Status Do(KV input, DoContext& context) override {
-    // Runs the program once per record. The records and the program's outputs
-    // are opaque bytes: what they mean is up to the program and the stages
-    // around this one. A run that fails contributes no output record.
+    // Each input must be one whole privacy unit. ConstructUserSession marks it
+    // with the unit's privacy ID, which only trusted containers can set.
+    PrivacyIdMetadata privacy_id;
+    if (!context.protected_metadata().Unpack(&privacy_id)) {
+      return absl::FailedPreconditionError(
+          "The input isn't a privacy unit: it has no PrivacyIdMetadata.");
+    }
     ABSL_ASSIGN_OR_RETURN(std::vector<std::string> records,
                           ReadRecords(std::move(input.data)));
-    std::vector<std::string> outputs;
-    outputs.reserve(records.size());
-    for (const std::string& record : records) {
-      std::optional<std::string> output = runner_->RunUnit(record);
-      context.IncrementCounter(output.has_value() ? "gvisor-unit-ok"
-                                                  : "gvisor-unit-failed");
-      if (output.has_value()) outputs.push_back(*std::move(output));
-    }
-    ABSL_ASSIGN_OR_RETURN(std::string checkpoint,
-                          WriteRecords(std::move(outputs)));
+    // Counts the unit's run as ok or failed. The host sees the counters after
+    // every write, so it learns whether each unit's run failed, next to the
+    // size and timing of the unit's output, which it sees anyway. Without the
+    // counters, failures can't be debugged.
+    std::optional<std::vector<std::string>> outputs =
+        RunOnUnit(std::move(records));
+    context.IncrementCounter(outputs.has_value() ? "gvisor-unit-ok"
+                                                 : "gvisor-unit-failed");
+    ABSL_ASSIGN_OR_RETURN(
+        std::string checkpoint,
+        WriteRecords(std::move(outputs).value_or(std::vector<std::string>())));
     // The output is derived from the input, so it must not leave the TEE in
-    // plaintext: encrypt it for the pipeline's next node.
+    // plaintext: encrypt it for the pipeline's next node. Every input gets one
+    // output, even an empty one.
     if (!context.EmitEncrypted(/*reencryption_key_index=*/0,
                                KV(std::move(input.key), std::move(checkpoint),
                                   std::move(input.blob_id)))) {
@@ -347,31 +383,72 @@ class GvisorDoFn : public DoFn {
   }
 
  private:
-  std::shared_ptr<GvisorRunner> runner_;
+  // Runs the program once on all the records of a privacy unit. Returns its
+  // outputs, or nullopt if the unit or the program exceeds a limit, or the
+  // program fails or writes anything other than a GvisorUnitOutput.
+  std::optional<std::vector<std::string>> RunOnUnit(
+      std::vector<std::string> records) {
+    GvisorUnitInput unit_input;
+    for (std::string& record : records) {
+      unit_input.add_records(std::move(record));
+    }
+    // Protobuf can't serialize a message over 2 GiB, so the program can't get
+    // a larger unit even when no limit is configured.
+    const size_t input_bytes = unit_input.ByteSizeLong();
+    if (input_bytes > static_cast<size_t>(std::numeric_limits<int>::max()) ||
+        (limits_.max_input_bytes > 0 &&
+         input_bytes > limits_.max_input_bytes)) {
+      return std::nullopt;
+    }
+    std::optional<std::string> stdout_data =
+        runner_->Run(unit_input.SerializeAsString(), limits_.timeout,
+                     limits_.max_output_bytes);
+    GvisorUnitOutput unit_output;
+    if (!stdout_data.has_value() ||
+        !unit_output.ParseFromString(*stdout_data) ||
+        static_cast<size_t>(unit_output.outputs_size()) > limits_.max_outputs) {
+      return std::nullopt;
+    }
+    return std::vector<std::string>(unit_output.outputs().begin(),
+                                    unit_output.outputs().end());
+  }
+
+  std::shared_ptr<ProgramRunner> runner_;
+  UnitLimits limits_;
 };
 
 class GvisorDoFnFactory : public FnFactory {
  public:
-  explicit GvisorDoFnFactory(std::shared_ptr<GvisorRunner> runner)
-      : runner_(std::move(runner)) {}
+  GvisorDoFnFactory(std::shared_ptr<ProgramRunner> runner, UnitLimits limits)
+      : runner_(std::move(runner)), limits_(limits) {}
 
   absl::StatusOr<std::unique_ptr<Fn>> CreateFn() const override {
-    return std::make_unique<GvisorDoFn>(runner_);
+    return std::make_unique<GvisorDoFn>(runner_, limits_);
   }
 
  private:
-  std::shared_ptr<GvisorRunner> runner_;
+  std::shared_ptr<ProgramRunner> runner_;
+  UnitLimits limits_;
 };
 
 }  // namespace
+
+std::unique_ptr<FnFactory> CreateGvisorDoFnFactory(
+    std::shared_ptr<ProgramRunner> runner,
+    const GvisorContainerInitializeConfiguration& config) {
+  return std::make_unique<GvisorDoFnFactory>(std::move(runner),
+                                             GetUnitLimits(config));
+}
 
 absl::StatusOr<std::unique_ptr<FnFactory>> ProvideGvisorDoFnFactory(
     const google::protobuf::Any& configuration,
     const google::protobuf::Any& /*config_constraints*/,
     const WriteConfigurationMap& write_configuration_map) {
-  if (!configuration.type_url().empty()) {
+  // An empty configuration means the default limits.
+  GvisorContainerInitializeConfiguration config;
+  if (!configuration.type_url().empty() && !configuration.UnpackTo(&config)) {
     return absl::InvalidArgumentError(
-        "The gVisor container doesn't take a configuration yet.");
+        "The configuration must be a GvisorContainerInitializeConfiguration.");
   }
   auto it = write_configuration_map.find(kRootfsLayerConfigId);
   if (it == write_configuration_map.end()) {
@@ -381,7 +458,7 @@ absl::StatusOr<std::unique_ptr<FnFactory>> ProvideGvisorDoFnFactory(
   }
   ABSL_ASSIGN_OR_RETURN(std::shared_ptr<GvisorRunner> runner,
                         GvisorRunner::Create(it->second));
-  return std::make_unique<GvisorDoFnFactory>(std::move(runner));
+  return CreateGvisorDoFnFactory(std::move(runner), config);
 }
 
 }  // namespace confidential_federated_compute::gvisor

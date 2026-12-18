@@ -53,10 +53,10 @@ archive_override(
 bazel_dep(name = "federated-compute", repo_name = "federated_compute")
 archive_override(
     module_name = "federated-compute",
-    integrity = "sha256-8PGmbhCl95ySUvwidkilbiZl/1uC7vkoahQOY5vpITY=",
+    integrity = "sha256-LYeE+eSUt2vkHRZLxadx1YsiWr5zhzt4AYlX5qv8zHw=",
     patches = ["@@confidential-federated-compute+//third_party/federated_compute:libcppbor.patch"],
-    strip_prefix = "federated-compute-558b224277370a7356e5f2458888e1247e3d566c",
-    urls = ["https://github.com/google-parfait/federated-compute/archive/558b224277370a7356e5f2458888e1247e3d566c.tar.gz"],
+    strip_prefix = "federated-compute-62d84fc620fbad3153c0185b0beaccb163dc41a3",
+    urls = ["https://github.com/google-parfait/federated-compute/archive/62d84fc620fbad3153c0185b0beaccb163dc41a3.tar.gz"],
 )
 
 fcp_deps = use_extension("@federated_compute//fcp:extensions.bzl", "fcp_deps")
