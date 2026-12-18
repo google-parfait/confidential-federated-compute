@@ -23,7 +23,9 @@
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
+#include "absl/strings/string_view.h"
 #include "containers/common/inference/batched_inference_engine.h"
 #include "containers/common/inference/inference_model_helper.h"
 #include "containers/common/io/tabular/input.h"
@@ -85,6 +87,8 @@ struct CallLevelWorkItem {
   explicit CallLevelWorkItem(std::string prompt) : prompt(std::move(prompt)) {}
 
   std::string prompt;
+  // The row's values of the task's media columns.
+  std::vector<MediaPart> media_parts;
   std::string result;
 };
 
@@ -152,7 +156,8 @@ absl::Status UnpackTasksForBlob(const InferenceConfiguration& inference_config,
           "Prompt not found when running inference. Only prompt-based "
           "inference is supported.");
     }
-    if (inference_task.column_config().input_column_names().empty()) {
+    if (inference_task.column_config().input_column_names().empty() &&
+        inference_task.column_config().media_columns().empty()) {
       return absl::InvalidArgumentError(
           "No input column names found when running inference.");
     }
@@ -202,6 +207,49 @@ absl::Status UnpackCallsForTask(const Input& input, size_t max_prompt_size,
         std::make_unique<CallLevelWorkItem>(std::move(*prompt_or)));
   }
   return absl::OkStatus();
+}
+
+// Adds the values of the task's media columns to its call items, which are
+// one per row.
+absl::Status AddMediaToTask(const Input& input, TaskLevelWorkItem* task_item) {
+  if (task_item->call_items.size() != input.GetRowCount()) {
+    return absl::InternalError(
+        "The number of inference calls does not match the number of rows.");
+  }
+  absl::Span<const std::string> column_names = input.GetColumnNames();
+  for (const auto& media_column :
+       task_item->task.column_config().media_columns()) {
+    const auto it = std::find(column_names.begin(), column_names.end(),
+                              media_column.name());
+    if (it == column_names.end()) {
+      return absl::InvalidArgumentError(
+          absl::StrCat("Couldn't find a media column ", media_column.name(),
+                       " to run inference on."));
+    }
+    const size_t index = it - column_names.begin();
+    for (int i = 0; i < input.GetRowCount(); ++i) {
+      ABSL_ASSIGN_OR_RETURN(RowView row, input.GetRow(i));
+      // Bytes columns are string tensors too.
+      if (row.GetColumnType(index) != DataType::DT_STRING) {
+        return absl::InvalidArgumentError(absl::StrCat(
+            "Media column ", media_column.name(), " isn't a bytes column."));
+      }
+      task_item->call_items[i]->media_parts.push_back(
+          {media_column.mime_type(),
+           std::string(row.GetValue<absl::string_view>(index))});
+    }
+  }
+  return absl::OkStatus();
+}
+
+// Returns whether any inference task in `inference_config` has media columns.
+bool HasMediaColumns(const InferenceConfiguration& inference_config) {
+  for (const auto& task : inference_config.inference_task()) {
+    if (!task.column_config().media_columns().empty()) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Processes the raw inference results for all tasks in a blob, parsing each
@@ -418,6 +466,7 @@ class BatchedInferenceFn final
       std::string on_device_query_name)
       : batched_inference_engine_(batched_inference_engine),
         inference_config_(std::move(inference_config)),
+        has_media_columns_(HasMediaColumns(inference_config_)),
         message_factory_(std::move(message_factory)),
         on_device_query_name_(std::move(on_device_query_name)) {}
 
@@ -446,6 +495,7 @@ class BatchedInferenceFn final
 
   std::shared_ptr<BatchedInferenceEngine> batched_inference_engine_;
   InferenceConfiguration inference_config_;
+  const bool has_media_columns_;
   std::shared_ptr<MessageFactory> message_factory_;
   std::string on_device_query_name_;
 };
@@ -536,6 +586,9 @@ BatchedInferenceFn::PrepareBlob(Element input) {
           absl::StrCat("Failed to unpack calls for inference task: ",
                        call_unpack_status.message()));
     }
+    if (has_media_columns_) {
+      ABSL_RETURN_IF_ERROR(AddMediaToTask(*blob_item->input, task_item.get()));
+    }
   }
   return blob_item;
 }
@@ -588,16 +641,28 @@ absl::Status BatchedInferenceFn::DoBatchedInferenceAndFinalizeAllBlobs(
 
 absl::Status BatchedInferenceFn::DoBatchedInferenceInternal(
     const std::vector<CallLevelWorkItem*>& batch, DoContext& context) {
-  std::vector<std::string> prompts;
-  for (CallLevelWorkItem* call_item : batch) {
-    prompts.push_back(call_item->prompt);
+  std::vector<absl::StatusOr<std::string>> results;
+  if (has_media_columns_) {
+    std::vector<InferenceRequest> requests;
+    requests.reserve(batch.size());
+    for (CallLevelWorkItem* call_item : batch) {
+      // Media can be large and isn't needed after inference.
+      requests.push_back(
+          {call_item->prompt, std::move(call_item->media_parts)});
+    }
+    results = batched_inference_engine_->DoBatchedInferenceWithMedia(
+        std::move(requests));
+  } else {
+    std::vector<std::string> prompts;
+    for (CallLevelWorkItem* call_item : batch) {
+      prompts.push_back(call_item->prompt);
+    }
+    results = batched_inference_engine_->DoBatchedInference(prompts);
   }
-  std::vector<absl::StatusOr<std::string>> results =
-      batched_inference_engine_->DoBatchedInference(prompts);
-  if (results.size() != prompts.size()) {
+  if (results.size() != batch.size()) {
     return absl::InternalError(absl::StrCat(
         "The number of results (", results.size(),
-        ") does not match the number of prompts (", prompts.size(), ")."));
+        ") does not match the number of prompts (", batch.size(), ")."));
   }
   for (int i = 0; i < results.size(); ++i) {
     if (!results[i].ok()) {
@@ -743,6 +808,11 @@ absl::StatusOr<std::unique_ptr<fns::FnFactory>> CreateBatchedInferenceFnFactory(
     InferenceConfiguration inference_config,
     std::shared_ptr<MessageFactory> message_factory,
     std::string on_device_query_name) {
+  if (HasMediaColumns(inference_config) &&
+      !batched_inference_engine->SupportsMedia()) {
+    return absl::UnimplementedError(
+        "media_columns are not supported by this container.");
+  }
   return std::make_unique<BatchedInferenceFnFactory>(
       batched_inference_engine, std::move(inference_config),
       std::move(message_factory), std::move(on_device_query_name));

@@ -1162,5 +1162,204 @@ TEST_F(BatchedInferenceFnTest, CommitWithNoWritesSucceeds) {
               IsOk());
 }
 
+// A mock engine that supports media.
+class MockMediaEngine : public MockBatchedInferenceEngine {
+ public:
+  bool SupportsMedia() const override { return true; }
+  MOCK_METHOD((std::vector<absl::StatusOr<std::string>>),
+              DoBatchedInferenceWithMedia,
+              (std::vector<InferenceRequest> requests), (override));
+};
+
+// A config with a text column and a media column.
+InferenceConfiguration GetMediaInferenceConfigForTest() {
+  return PARSE_TEXT_PROTO(R"pb(
+    inference_task {
+      column_config {
+        input_column_names: "transcript"
+        media_columns { name: "audio" mime_type: "audio/ogg" }
+        output_column_name: "topic"
+      }
+      prompt { prompt_template: "Hello, {transcript}" }
+    }
+    runtime_config { max_prompt_size: 1000 max_batch_size: 10 }
+  )pb");
+}
+
+// Runs a BatchedInferenceFn for `config` on one blob with the given string
+// columns, and returns the emitted checkpoint.
+std::string RunOnSingleBlob(
+    const InferenceConfiguration& config,
+    std::shared_ptr<MockBatchedInferenceEngine> mock_engine,
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+        columns,
+    MockContext& mock_context) {
+  auto factory = CreateBatchedInferenceFnFactory(mock_engine, config);
+  CHECK_OK(factory.status());
+  auto fn = factory.value()->CreateFn();
+  CHECK_OK(fn.status());
+  WriteRequest write_request;
+  write_request.mutable_first_request_metadata()
+      ->mutable_unencrypted()
+      ->set_blob_id("blob1");
+  *write_request.mutable_first_request_configuration() = Any();
+  CHECK_OK(
+      fn.value()
+          ->Write(write_request,
+                  testing::GetCustomInferenceOutputCheckpointForTest(columns),
+                  mock_context)
+          .status());
+  std::string emitted;
+  EXPECT_CALL(mock_context, EmitEncrypted(0, _))
+      .WillOnce([&](int, Session::KV kv) {
+        emitted = std::move(kv.data);
+        return true;
+      });
+  CHECK_OK(fn.value()
+               ->Commit(fcp::confidentialcompute::CommitRequest(), mock_context)
+               .status());
+  return emitted;
+}
+
+// Returns the values of string column `name` in `checkpoint`.
+std::vector<std::string> GetColumn(const std::string& checkpoint,
+                                   const std::string& name) {
+  auto parser = tensorflow_federated::aggregation::
+                    FederatedComputeCheckpointParserFactory()
+                        .Create(absl::Cord(checkpoint));
+  CHECK_OK(parser.status());
+  auto tensor = (*parser)->GetTensor(name);
+  CHECK_OK(tensor.status());
+  auto values = tensor->AsSpan<absl::string_view>();
+  return std::vector<std::string>(values.begin(), values.end());
+}
+
+TEST_F(BatchedInferenceFnTest, MediaColumnsAreSentAsMediaParts) {
+  // Media isn't UTF-8 text.
+  const std::string bark_audio("\x01\x00\xff", 3);
+  const std::string oink_audio("\xfe\x02", 2);
+  auto mock_engine = std::make_shared<NiceMock<MockMediaEngine>>();
+  std::vector<InferenceRequest> requests;
+  EXPECT_CALL(*mock_engine, DoBatchedInferenceWithMedia(_))
+      .WillOnce([&](std::vector<InferenceRequest> batch) {
+        requests = std::move(batch);
+        return std::vector<absl::StatusOr<std::string>>{"bark_topic",
+                                                        "oink_topic"};
+      });
+
+  MockContext mock_context;
+  std::string output = RunOnSingleBlob(
+      GetMediaInferenceConfigForTest(), mock_engine,
+      {{"transcript", {"bark", "oink"}}, {"audio", {bark_audio, oink_audio}}},
+      mock_context);
+
+  ASSERT_EQ(requests.size(), 2);
+  EXPECT_EQ(requests[0].prompt, "Hello, bark");
+  ASSERT_EQ(requests[0].media_parts.size(), 1);
+  EXPECT_EQ(requests[0].media_parts[0].mime_type, "audio/ogg");
+  EXPECT_EQ(requests[0].media_parts[0].data, bark_audio);
+  EXPECT_EQ(requests[1].prompt, "Hello, oink");
+  ASSERT_EQ(requests[1].media_parts.size(), 1);
+  EXPECT_EQ(requests[1].media_parts[0].data, oink_audio);
+
+  // The media column is kept in the output, like the other input columns.
+  EXPECT_THAT(GetColumn(output, "topic"),
+              ::testing::ElementsAre("bark_topic", "oink_topic"));
+  EXPECT_THAT(GetColumn(output, "transcript"),
+              ::testing::ElementsAre("bark", "oink"));
+  EXPECT_THAT(GetColumn(output, "audio"),
+              ::testing::ElementsAre(bark_audio, oink_audio));
+}
+
+TEST_F(BatchedInferenceFnTest, TaskWithOnlyMediaColumns) {
+  InferenceConfiguration config = PARSE_TEXT_PROTO(R"pb(
+    inference_task {
+      column_config {
+        media_columns { name: "audio" mime_type: "audio/ogg" }
+        media_columns { name: "image" mime_type: "image/png" }
+        output_column_name: "topic"
+      }
+      prompt { prompt_template: "Describe." }
+    }
+    runtime_config { max_batch_size: 10 }
+  )pb");
+  auto mock_engine = std::make_shared<NiceMock<MockMediaEngine>>();
+  std::vector<InferenceRequest> requests;
+  EXPECT_CALL(*mock_engine, DoBatchedInferenceWithMedia(_))
+      .WillOnce([&](std::vector<InferenceRequest> batch) {
+        requests = std::move(batch);
+        return std::vector<absl::StatusOr<std::string>>{"a_topic"};
+      });
+
+  MockContext mock_context;
+  std::string output = RunOnSingleBlob(
+      config, mock_engine, {{"audio", {"a"}}, {"image", {"i"}}}, mock_context);
+
+  ASSERT_EQ(requests.size(), 1);
+  EXPECT_EQ(requests[0].prompt, "Describe.");
+  // In the order of the config.
+  ASSERT_EQ(requests[0].media_parts.size(), 2);
+  EXPECT_EQ(requests[0].media_parts[0].mime_type, "audio/ogg");
+  EXPECT_EQ(requests[0].media_parts[0].data, "a");
+  EXPECT_EQ(requests[0].media_parts[1].mime_type, "image/png");
+  EXPECT_EQ(requests[0].media_parts[1].data, "i");
+  EXPECT_THAT(GetColumn(output, "topic"), ::testing::ElementsAre("a_topic"));
+}
+
+TEST_F(BatchedInferenceFnTest, ConfigWithoutMediaUsesTextMethod) {
+  auto mock_engine = std::make_shared<NiceMock<MockMediaEngine>>();
+  EXPECT_CALL(*mock_engine, DoBatchedInferenceWithMedia(_)).Times(0);
+  EXPECT_CALL(*mock_engine,
+              DoBatchedInference(::testing::ElementsAre("Hello, bark")))
+      .WillOnce(Return(std::vector<absl::StatusOr<std::string>>{"bark_topic"}));
+
+  MockContext mock_context;
+  std::string output =
+      RunOnSingleBlob(testing::GetInferenceConfigForTest(), mock_engine,
+                      {{"transcript", {"bark"}}}, mock_context);
+
+  EXPECT_THAT(GetColumn(output, "topic"), ::testing::ElementsAre("bark_topic"));
+}
+
+TEST_F(BatchedInferenceFnTest, MissingMediaColumnFails) {
+  auto factory = CreateBatchedInferenceFnFactory(
+      std::make_shared<NiceMock<MockMediaEngine>>(),
+      GetMediaInferenceConfigForTest());
+  ASSERT_THAT(factory.status(), IsOk());
+  auto fn = factory.value()->CreateFn();
+  ASSERT_THAT(fn.status(), IsOk());
+  MockContext mock_context;
+  WriteRequest write_request;
+  write_request.mutable_first_request_metadata()
+      ->mutable_unencrypted()
+      ->set_blob_id("blob1");
+  *write_request.mutable_first_request_configuration() = Any();
+  // The blob has no `audio` column.
+  ASSERT_THAT(
+      fn.value()
+          ->Write(write_request,
+                  testing::GetPrivateInferenceInputCheckpointForTest({"bark"}),
+                  mock_context)
+          .status(),
+      IsOk());
+
+  EXPECT_THAT(
+      fn.value()
+          ->Commit(fcp::confidentialcompute::CommitRequest(), mock_context)
+          .status(),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("Couldn't find a media column audio")));
+}
+
+TEST_F(BatchedInferenceFnTest, MediaColumnsFailWithoutEngineSupport) {
+  // Engines don't support media unless they say so.
+  EXPECT_THAT(CreateBatchedInferenceFnFactory(
+                  std::make_shared<NiceMock<MockBatchedInferenceEngine>>(),
+                  GetMediaInferenceConfigForTest())
+                  .status(),
+              StatusIs(absl::StatusCode::kUnimplemented,
+                       HasSubstr("media_columns are not supported")));
+}
+
 }  // namespace
 }  // namespace confidential_federated_compute::inference

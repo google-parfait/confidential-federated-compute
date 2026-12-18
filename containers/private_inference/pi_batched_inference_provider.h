@@ -21,6 +21,7 @@
 
 #include "absl/status/statusor.h"
 #include "containers/common/inference/batched_inference_engine.h"
+#include "fcp/protos/confidentialcompute/private_inference.pb.h"
 #include "pi_client.h"
 
 namespace confidential_federated_compute::private_inference {
@@ -33,6 +34,11 @@ class PiBatchedInferenceEngine : public ::confidential_federated_compute::
 
   std::vector<absl::StatusOr<std::string>> DoBatchedInference(
       std::vector<std::string> prompts) override;
+
+  bool SupportsMedia() const override { return true; }
+
+  std::vector<absl::StatusOr<std::string>> DoBatchedInferenceWithMedia(
+      std::vector<inference::InferenceRequest> requests) override;
 
  private:
   std::unique_ptr<PiClient> pi_client_;

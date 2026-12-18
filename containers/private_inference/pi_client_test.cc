@@ -28,6 +28,7 @@
 #include "cc/oak_session/server_session.h"
 #include "fcp/protos/confidentialcompute/private_inference.pb.h"
 #include "gmock/gmock.h"
+#include "google/protobuf/descriptor.h"
 #include "gtest/gtest.h"
 #include "src/com/google/android/as/oss/privateinference/api/private_aratea_service.pb.h"
 #include "src/com/google/android/as/oss/privateinference/service/api/private_inference.pb.h"
@@ -273,7 +274,7 @@ TEST(PiClientTest, CreatePiClientAcceptsRuntimeConfig) {
 TEST(PiClientTest, BuildPrivateArateaRequestOmitsUnsetThinkingBudget) {
   ::fcp::confidentialcompute::RuntimeConfig runtime_config;
   auto request =
-      internal::BuildPrivateArateaRequest(100, "hello", runtime_config);
+      internal::BuildPrivateArateaRequest(100, {"hello"}, runtime_config);
   EXPECT_FALSE(request.generate_content_request().has_generation_config());
 }
 
@@ -281,7 +282,7 @@ TEST(PiClientTest, BuildPrivateArateaRequestForwardsZeroThinkingBudget) {
   ::fcp::confidentialcompute::RuntimeConfig runtime_config;
   runtime_config.set_thinking_budget(0);
   auto request =
-      internal::BuildPrivateArateaRequest(100, "hello", runtime_config);
+      internal::BuildPrivateArateaRequest(100, {"hello"}, runtime_config);
   ASSERT_TRUE(request.generate_content_request().has_generation_config());
   const auto& generation_config =
       request.generate_content_request().generation_config();
@@ -295,7 +296,7 @@ TEST(PiClientTest,
   ::fcp::confidentialcompute::RuntimeConfig dynamic_config;
   dynamic_config.set_thinking_budget(-1);
   auto dynamic_request =
-      internal::BuildPrivateArateaRequest(100, "hello", dynamic_config);
+      internal::BuildPrivateArateaRequest(100, {"hello"}, dynamic_config);
   EXPECT_EQ(dynamic_request.generate_content_request()
                 .generation_config()
                 .thinking_config()
@@ -307,7 +308,7 @@ TEST(PiClientTest,
   budget_config.set_temperature_diff(-0.3);
   budget_config.set_thinking_budget(512);
   auto budget_request =
-      internal::BuildPrivateArateaRequest(100, "hello", budget_config);
+      internal::BuildPrivateArateaRequest(100, {"hello"}, budget_config);
   const auto& generation_config =
       budget_request.generate_content_request().generation_config();
   EXPECT_EQ(generation_config.max_output_tokens(), 128);
@@ -340,6 +341,117 @@ TEST(PiClientTest, PcsGenerationConfigFieldNumbersMatchServerProto) {
   ASSERT_NE(request_descriptor->FindFieldByName("generation_config"), nullptr);
   EXPECT_EQ(request_descriptor->FindFieldByName("generation_config")->number(),
             3);
+}
+
+TEST(PiClientTest, BuildPrivateArateaRequestSendsTextOnlyRequestAsOnePart) {
+  auto request = internal::BuildPrivateArateaRequest(
+      100, {"hello"}, ::fcp::confidentialcompute::RuntimeConfig());
+  ASSERT_EQ(request.generate_content_request().contents_size(), 1);
+  const auto& content = request.generate_content_request().contents(0);
+  ASSERT_EQ(content.parts_size(), 1);
+  EXPECT_EQ(content.parts(0).text(), "hello");
+}
+
+TEST(PiClientTest, BuildPrivateArateaRequestPutsMediaBeforePrompt) {
+  // Media isn't UTF-8 text.
+  const std::string audio("\x01\x00\xff", 3);
+  inference::InferenceRequest inference_request;
+  inference_request.prompt = "Transcribe.";
+  inference_request.media_parts = {{"audio/ogg", audio}, {"image/png", "i"}};
+  auto request = internal::BuildPrivateArateaRequest(
+      100, inference_request, ::fcp::confidentialcompute::RuntimeConfig());
+
+  ASSERT_EQ(request.generate_content_request().contents_size(), 1);
+  const auto& content = request.generate_content_request().contents(0);
+  ASSERT_EQ(content.parts_size(), 3);
+  ASSERT_TRUE(content.parts(0).has_inline_data());
+  EXPECT_EQ(content.parts(0).inline_data().mime_type(), "audio/ogg");
+  EXPECT_EQ(content.parts(0).inline_data().data(), audio);
+  ASSERT_TRUE(content.parts(1).has_inline_data());
+  EXPECT_EQ(content.parts(1).inline_data().mime_type(), "image/png");
+  EXPECT_EQ(content.parts(1).inline_data().data(), "i");
+  ASSERT_TRUE(content.parts(2).has_text());
+  EXPECT_EQ(content.parts(2).text(), "Transcribe.");
+}
+
+// PcsPart.inline_data and PcsBlob must stay wire-compatible with the server's
+// Part (text = 1, inline_data = 2) and Blob (mime_type = 1, data = 2).
+TEST(PiClientTest, PcsInlineDataFieldNumbersMatchServerProto) {
+  const auto* part_descriptor = ::mdi::privatearatea::PcsPart::descriptor();
+  ASSERT_NE(part_descriptor->FindFieldByName("text"), nullptr);
+  EXPECT_EQ(part_descriptor->FindFieldByName("text")->number(), 1);
+  ASSERT_NE(part_descriptor->FindFieldByName("inline_data"), nullptr);
+  EXPECT_EQ(part_descriptor->FindFieldByName("inline_data")->number(), 2);
+
+  const auto* blob_descriptor = ::mdi::privatearatea::PcsBlob::descriptor();
+  ASSERT_NE(blob_descriptor->FindFieldByName("mime_type"), nullptr);
+  EXPECT_EQ(blob_descriptor->FindFieldByName("mime_type")->number(), 1);
+  ASSERT_NE(blob_descriptor->FindFieldByName("data"), nullptr);
+  EXPECT_EQ(blob_descriptor->FindFieldByName("data")->number(), 2);
+  EXPECT_EQ(blob_descriptor->FindFieldByName("data")->type(),
+            google::protobuf::FieldDescriptor::TYPE_BYTES);
+}
+
+TEST(PiClientTest, ValidateMediaRequestRejectsEmptyAndOversized) {
+  ::fcp::confidentialcompute::RuntimeConfig runtime_config;
+  runtime_config.set_max_media_size_bytes(3);
+
+  EXPECT_TRUE(internal::ValidateMediaRequest({"ok", {{"audio/ogg", "abc"}}},
+                                             runtime_config)
+                  .ok());
+  EXPECT_EQ(internal::ValidateMediaRequest({"empty", {{"audio/ogg", ""}}},
+                                           runtime_config)
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(internal::ValidateMediaRequest({"big", {{"audio/ogg", "abcd"}}},
+                                           runtime_config)
+                .code(),
+            absl::StatusCode::kInvalidArgument);
+}
+
+TEST(PiClientTest, ValidateMediaRequestUsesDefaultMaxSizeWhenUnset) {
+  ::fcp::confidentialcompute::RuntimeConfig runtime_config;
+
+  EXPECT_TRUE(internal::ValidateMediaRequest(
+                  {"at limit", {{"audio/ogg", std::string(1 << 20, 'a')}}},
+                  runtime_config)
+                  .ok());
+  EXPECT_EQ(
+      internal::ValidateMediaRequest(
+          {"over limit", {{"audio/ogg", std::string((1 << 20) + 1, 'a')}}},
+          runtime_config)
+          .code(),
+      absl::StatusCode::kInvalidArgument);
+}
+
+TEST(PiClientTest, GenerateRejectsInvalidMediaBeforeSending) {
+  ::fcp::confidentialcompute::RuntimeConfig runtime_config;
+  runtime_config.set_max_media_size_bytes(3);
+  auto client_or = CreatePiClient("localhost:12345", 100, runtime_config);
+  ASSERT_TRUE(client_or.ok());
+
+  EXPECT_EQ(
+      (*client_or)->Generate({"empty", {{"audio/ogg", ""}}}).status().code(),
+      absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(
+      (*client_or)->Generate({"big", {{"audio/ogg", "abcd"}}}).status().code(),
+      absl::StatusCode::kInvalidArgument);
+}
+
+TEST(PiClientTest, MapStreamErrorMapsInternalToInvalidArgumentForMedia) {
+  absl::Status media_err = internal::MapStreamError(
+      absl::StatusCode::kInternal, "malformed audio", /*has_media=*/true);
+  EXPECT_EQ(media_err.code(), absl::StatusCode::kInvalidArgument);
+  EXPECT_THAT(media_err.message(), testing::HasSubstr("malformed audio"));
+
+  absl::Status text_err = internal::MapStreamError(
+      absl::StatusCode::kInternal, "server failure", /*has_media=*/false);
+  EXPECT_EQ(text_err.code(), absl::StatusCode::kInternal);
+  EXPECT_THAT(text_err.message(), testing::HasSubstr("server failure"));
+
+  absl::Status other_err = internal::MapStreamError(
+      absl::StatusCode::kUnavailable, "try again", /*has_media=*/true);
+  EXPECT_EQ(other_err.code(), absl::StatusCode::kUnavailable);
 }
 
 }  // namespace

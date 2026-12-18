@@ -64,7 +64,9 @@ cc_library(
     deps = [
         ":pi_client",
         "@com_google_absl//absl/log",
+        "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
         "@confidential-federated-compute//containers/common/inference:batched_inference_engine",
         "@federated_compute//fcp/protos/confidentialcompute:private_inference_cc_proto",
     ],
@@ -100,6 +102,7 @@ cc_library(
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
+        "@confidential-federated-compute//containers/common/inference:batched_inference_engine",
         "@federated_compute//fcp/protos/confidentialcompute:private_inference_cc_proto",
         "@oak//cc/oak_session:client_session",
         "@oak//cc/oak_session:config",
@@ -155,9 +158,11 @@ cc_test(
     srcs = ["pi_batched_inference_provider_test.cc"],
     deps = [
         ":pi_batched_inference_provider",
+        ":pi_client",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_googletest//:gtest_main",
+        "@confidential-federated-compute//containers/common/inference:batched_inference_engine",
         "@federated_compute//fcp/protos/confidentialcompute:private_inference_cc_proto",
     ],
 )

@@ -19,11 +19,27 @@
 #include <string>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "containers/fns/fn_factory.h"
 #include "fcp/protos/confidentialcompute/private_inference.pb.h"
 
 namespace confidential_federated_compute::inference {
+
+// A media input of an inference request, sent to the model as inline data.
+struct MediaPart {
+  // The IANA MIME type of `data`, e.g. "audio/ogg".
+  std::string mime_type;
+  // The bytes of one media file.
+  std::string data;
+};
+
+// The input of one inference call that has media.
+struct InferenceRequest {
+  std::string prompt;
+  // One part per ColumnConfiguration.media_columns entry, in that order.
+  std::vector<MediaPart> media_parts;
+};
 
 class BatchedInferenceEngine {
  public:
@@ -31,6 +47,19 @@ class BatchedInferenceEngine {
 
   virtual std::vector<absl::StatusOr<std::string>> DoBatchedInference(
       std::vector<std::string> prompts) = 0;
+
+  // Returns whether the engine implements DoBatchedInferenceWithMedia.
+  // Configurations with media columns are rejected for engines that don't.
+  virtual bool SupportsMedia() const { return false; }
+
+  // Used in place of DoBatchedInference for configurations with media columns.
+  // Returns one result per request, in the order of `requests`.
+  virtual std::vector<absl::StatusOr<std::string>> DoBatchedInferenceWithMedia(
+      std::vector<InferenceRequest> requests) {
+    return std::vector<absl::StatusOr<std::string>>(
+        requests.size(),
+        absl::InternalError("The engine doesn't support media."));
+  }
 };
 
 class BatchedInferenceEngineProvider {

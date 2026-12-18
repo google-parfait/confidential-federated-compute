@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "absl/log/log.h"
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_format.h"
 #include "fcp/protos/confidentialcompute/private_inference.pb.h"
@@ -35,21 +36,32 @@ PiBatchedInferenceEngine::PiBatchedInferenceEngine(
 
 std::vector<absl::StatusOr<std::string>>
 PiBatchedInferenceEngine::DoBatchedInference(std::vector<std::string> prompts) {
+  std::vector<inference::InferenceRequest> requests;
+  requests.reserve(prompts.size());
+  for (std::string& prompt : prompts) {
+    requests.push_back({std::move(prompt), {}});
+  }
+  return DoBatchedInferenceWithMedia(std::move(requests));
+}
+
+std::vector<absl::StatusOr<std::string>>
+PiBatchedInferenceEngine::DoBatchedInferenceWithMedia(
+    std::vector<inference::InferenceRequest> requests) {
   std::vector<absl::StatusOr<std::string>> results;
-  results.reserve(prompts.size());
+  results.reserve(requests.size());
 
   absl::Status init_status = pi_client_->Initialize();
   if (!init_status.ok()) {
     LOG(ERROR) << "Failed to initialize PiClient before batch processing: "
                << init_status;
-    for (size_t i = 0; i < prompts.size(); ++i) {
+    for (size_t i = 0; i < requests.size(); ++i) {
       results.push_back(init_status);
     }
     return results;
   }
 
-  for (const std::string& prompt : prompts) {
-    results.push_back(pi_client_->Generate(prompt));
+  for (const inference::InferenceRequest& request : requests) {
+    results.push_back(pi_client_->Generate(request));
   }
 
   pi_client_->Cleanup();
@@ -83,6 +95,10 @@ PiBatchedInferenceProvider::GetEngineForInferenceConfig(
   if (!config.has_paic_config()) {
     return absl::InvalidArgumentError(
         "InferenceConfiguration is missing paic_config.");
+  }
+  absl::Status media_status = ValidateMediaConfig(config);
+  if (!media_status.ok()) {
+    return media_status;
   }
   int feature_name_id = config.paic_config().paic_feature_id();
   absl::StatusOr<std::unique_ptr<PiClient>> pi_client =

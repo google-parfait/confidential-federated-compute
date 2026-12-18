@@ -14,6 +14,7 @@
 
 #include "pi_client.h"
 
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -26,6 +27,7 @@
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "cc/oak_session/client_session.h"
@@ -59,7 +61,10 @@ using ::com::google::android::as::oss::privateinference::library::oakutil::
     VerificationKeys;
 using ::com::google::android::as::oss::privateinference::service::api::
     PcsPrivateInferenceFeatureName;
+using ::fcp::confidentialcompute::InferenceConfiguration;
 using ::fcp::confidentialcompute::RuntimeConfig;
+using ::mdi::privatearatea::PcsBlob;
+using ::mdi::privatearatea::PcsContent;
 using ::mdi::privatearatea::PcsGenerateContentRequest;
 using ::mdi::privatearatea::PcsPrivateArateaRequest;
 using ::mdi::privatearatea::PcsPrivateArateaResponse;
@@ -69,6 +74,16 @@ using ::oak::session::v1::SessionResponse;
 
 // Base model temperature that `RuntimeConfig.temperature_diff` is applied to.
 constexpr float kDefaultTemperature = 1.0f;
+
+// The max size of a media value to use when RuntimeConfig.max_media_size_bytes
+// is unset.
+constexpr size_t kDefaultMaxMediaSizeBytes = 1 << 20;
+
+// Only MIME types known to work are accepted, so that a wrong type fails at
+// initialization.
+bool IsSupportedMediaMimeType(absl::string_view mime_type) {
+  return mime_type == "audio/ogg";
+}
 
 class PiClientImpl : public PiClient {
  public:
@@ -160,9 +175,16 @@ class PiClientImpl : public PiClient {
     context_.reset();
   }
 
-  absl::StatusOr<std::string> Generate(const std::string& prompt) override {
+  absl::StatusOr<std::string> Generate(
+      const inference::InferenceRequest& inference_request) override {
+    absl::Status media_status =
+        internal::ValidateMediaRequest(inference_request, runtime_config_);
+    if (!media_status.ok()) {
+      return media_status;
+    }
+
     PcsPrivateArateaRequest request = internal::BuildPrivateArateaRequest(
-        feature_name_, prompt, runtime_config_);
+        feature_name_, inference_request, runtime_config_);
 
     auto write_status = session_->Write(request.SerializeAsString());
     if (!write_status.ok()) {
@@ -186,11 +208,10 @@ class PiClientImpl : public PiClient {
         grpc::Status finish_status = stream_->Finish();
         absl::Status error_ret;
         if (!finish_status.ok()) {
-          error_ret = absl::Status(
+          error_ret = internal::MapStreamError(
               static_cast<absl::StatusCode>(finish_status.error_code()),
-              absl::StrCat(
-                  "PiClientImpl::Generate: Server closed stream with error: ",
-                  finish_status.error_message()));
+              finish_status.error_message(),
+              !inference_request.media_parts.empty());
         } else {
           error_ret = absl::CancelledError(
               "PiClientImpl::Generate: Server closed stream while waiting for "
@@ -290,10 +311,84 @@ class PiClientImpl : public PiClient {
 
 }  // namespace
 
+absl::Status ValidateMediaConfig(const InferenceConfiguration& config) {
+  if (config.runtime_config().has_max_media_size_bytes() &&
+      config.runtime_config().max_media_size_bytes() <= 0) {
+    return absl::InvalidArgumentError(
+        "max_media_size_bytes must be positive if set.");
+  }
+  for (const auto& task : config.inference_task()) {
+    const auto& media_columns = task.column_config().media_columns();
+    // Without an instruction, the model guesses what to do with the media.
+    if (!media_columns.empty() && task.prompt().prompt_template().empty()) {
+      return absl::InvalidArgumentError(
+          "Tasks with media columns must have a prompt template.");
+    }
+    const auto& input_column_names = task.column_config().input_column_names();
+    for (const auto& media_column : media_columns) {
+      const std::string& name = media_column.name();
+      if (name.empty() || media_column.mime_type().empty()) {
+        return absl::InvalidArgumentError(
+            "Media columns must have a name and a MIME type.");
+      }
+      if (!IsSupportedMediaMimeType(media_column.mime_type())) {
+        return absl::InvalidArgumentError(
+            absl::StrCat("Unsupported MIME type ", media_column.mime_type(),
+                         " for media column ", name, "."));
+      }
+      if (std::find(input_column_names.begin(), input_column_names.end(),
+                    name) != input_column_names.end()) {
+        return absl::InvalidArgumentError(absl::StrCat(
+            "Column ", name, " is both an input column and a media column."));
+      }
+      // Media is sent next to the prompt, not substituted into it.
+      if (absl::StrContains(task.prompt().prompt_template(),
+                            absl::StrCat("{", name, "}"))) {
+        return absl::InvalidArgumentError(absl::StrCat(
+            "The prompt template has a placeholder for media column ", name,
+            "."));
+      }
+    }
+  }
+  return absl::OkStatus();
+}
+
 namespace internal {
 
+absl::Status ValidateMediaRequest(const inference::InferenceRequest& request,
+                                  const RuntimeConfig& runtime_config) {
+  const size_t max_media_size_bytes =
+      runtime_config.has_max_media_size_bytes()
+          ? runtime_config.max_media_size_bytes()
+          : kDefaultMaxMediaSizeBytes;
+  // Non-internal errors fail only this request, so its row gets an empty
+  // result instead of aborting the commit.
+  for (const inference::MediaPart& media_part : request.media_parts) {
+    if (media_part.data.empty()) {
+      return absl::InvalidArgumentError("A media value is empty.");
+    }
+    if (media_part.data.size() > max_media_size_bytes) {
+      return absl::InvalidArgumentError(
+          "A media value is larger than max_media_size_bytes.");
+    }
+  }
+  return absl::OkStatus();
+}
+
+absl::Status MapStreamError(absl::StatusCode code, absl::string_view message,
+                            bool has_media) {
+  std::string full_message = absl::StrCat(
+      "PiClientImpl::Generate: Server closed stream with error: ", message);
+  // TODO: Remove once the server guarantees malformed media returns
+  // INVALID_ARGUMENT (or a malformed-request response) instead of INTERNAL.
+  if (has_media && code == absl::StatusCode::kInternal) {
+    return absl::InvalidArgumentError(full_message);
+  }
+  return absl::Status(code, full_message);
+}
+
 PcsPrivateArateaRequest BuildPrivateArateaRequest(
-    int feature_name_id, absl::string_view prompt,
+    int feature_name_id, const inference::InferenceRequest& inference_request,
     const RuntimeConfig& runtime_config) {
   PcsPrivateArateaRequest request;
   request.set_feature_name(
@@ -301,7 +396,13 @@ PcsPrivateArateaRequest BuildPrivateArateaRequest(
 
   PcsGenerateContentRequest* generate_request =
       request.mutable_generate_content_request();
-  generate_request->add_contents()->add_parts()->set_text(prompt);
+  PcsContent* content = generate_request->add_contents();
+  for (const inference::MediaPart& media_part : inference_request.media_parts) {
+    PcsBlob* blob = content->add_parts()->mutable_inline_data();
+    blob->set_mime_type(media_part.mime_type);
+    blob->set_data(media_part.data);
+  }
+  content->add_parts()->set_text(inference_request.prompt);
   if (runtime_config.max_generated_tokens() > 0) {
     generate_request->mutable_generation_config()->set_max_output_tokens(
         runtime_config.max_generated_tokens());

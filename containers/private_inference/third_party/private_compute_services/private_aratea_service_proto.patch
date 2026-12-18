@@ -43,7 +43,7 @@
      // This is the only request type that we use directly in pcs.
      DeviceAttestationRequest device_attestation_request =
          6
-@@ -51,4 +49,70 @@
+@@ -51,4 +49,80 @@
          8
          ;
    }
@@ -95,7 +95,17 @@
 +  oneof data {
 +    // Text part (can be code).
 +    string text = 1;
++    // Inlined bytes data.
++    PcsBlob inline_data = 2;
 +  }
++}
++
++// A binary-compatible subset of the Blob message.
++message PcsBlob {
++  // The IANA standard MIME type of the source data.
++  string mime_type = 1;
++  // Raw bytes.
++  bytes data = 2;
 +}
 +
 +message PcsGenerateContentResponse {
