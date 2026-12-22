@@ -52,10 +52,10 @@ local_path_override(
 
 archive_override(
     module_name = "federated-compute",
-    integrity = "sha256-8PGmbhCl95ySUvwidkilbiZl/1uC7vkoahQOY5vpITY=",
+    integrity = "sha256-lDTthMHtAde34lZoM7qE2m6J1YIMhZUaoyTtCEeBVLA=",
     patches = ["@@confidential-federated-compute+//third_party/federated_compute:libcppbor.patch"],
-    strip_prefix = "federated-compute-558b224277370a7356e5f2458888e1247e3d566c",
-    urls = ["https://github.com/google-parfait/federated-compute/archive/558b224277370a7356e5f2458888e1247e3d566c.tar.gz"],
+    strip_prefix = "federated-compute-633e5e606d4be469fb065cbaa2fd5d1e806a4723",
+    urls = ["https://github.com/google-parfait/federated-compute/archive/633e5e606d4be469fb065cbaa2fd5d1e806a4723.tar.gz"],
 )
 
 archive_override(
