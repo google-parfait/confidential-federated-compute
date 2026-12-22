@@ -2216,6 +2216,272 @@ TEST_F(KmsFedSqlSessionWriteTest, CommitBlobsOutsideOfRange) {
               StatusIs(absl::StatusCode::kFailedPrecondition));
 }
 
+// Returns an AGGREGATION_TYPE_ACCUMULATE request for `data` with the range
+// [`start`, `end`) in the write configuration.
+WriteRequest MakeAccumulateRequestWithRange(absl::string_view data,
+                                            BlobMetadata metadata,
+                                            uint64_t start, uint64_t end) {
+  FedSqlContainerWriteConfiguration config;
+  config.set_type(fcp::confidentialcompute::AGGREGATION_TYPE_ACCUMULATE);
+  config.mutable_range()->set_start(start);
+  config.mutable_range()->set_end(end);
+  WriteRequest request;
+  request.mutable_first_request_configuration()->PackFrom(config);
+  *request.mutable_first_request_metadata() = std::move(metadata);
+  return request;
+}
+
+class KmsFedSqlSessionWriteWithRangeTest : public KmsFedSqlSessionWriteTest {
+ protected:
+  // Writes `data` with the range [`start`, `end`) and returns the status in
+  // the WriteFinishedResponse.
+  absl::StatusOr<Code> WriteWithRange(absl::string_view data, uint64_t blob_id,
+                                      absl::string_view key_id, uint64_t start,
+                                      uint64_t end) {
+    absl::StatusOr<WriteFinishedResponse> response = session_->Write(
+        MakeAccumulateRequestWithRange(
+            data, MakeBlobMetadata(data, blob_id, key_id), start, end),
+        std::string(data), context_);
+    if (!response.ok()) {
+      return response.status();
+    }
+    return static_cast<Code>(response->status().code());
+  }
+
+  // Commits with a commit configuration without a range.
+  absl::StatusOr<CommitResponse> Commit() {
+    CommitRequest commit_request;
+    commit_request.mutable_configuration()->PackFrom(
+        FedSqlContainerCommitConfiguration());
+    return session_->Commit(commit_request, context_);
+  }
+
+  // Serializes the session and checks the committed ranges and the reported
+  // `val_out` tensor.
+  void SerializeAndExpect(std::vector<Interval<uint64_t>> expected_ranges,
+                          std::vector<int64_t> expected_val_out) {
+    FedSqlContainerFinalizeConfiguration finalize_config =
+        PARSE_TEXT_PROTO(R"pb(type: FINALIZATION_TYPE_SERIALIZE)pb");
+    FinalizeRequest finalize_request;
+    finalize_request.mutable_configuration()->PackFrom(finalize_config);
+    BlobMetadata unused;
+    std::string result_data;
+    int index;
+    ExpectEmitEncrypted(index, result_data);
+    ASSERT_THAT(session_->Finalize(finalize_request, unused, context_), IsOk());
+
+    absl::StatusOr<RangeTracker> range_tracker =
+        UnbundleRangeTracker(result_data);
+    ASSERT_THAT(range_tracker, IsOk());
+    EXPECT_THAT(range_tracker->GetRanges(),
+                ::testing::ElementsAreArray(expected_ranges));
+    absl::StatusOr<std::unique_ptr<CheckpointAggregator>> deserialized_agg =
+        CheckpointAggregator::Deserialize(DefaultConfiguration(), result_data);
+    ASSERT_THAT(deserialized_agg, IsOk());
+    FederatedComputeCheckpointBuilderFactory builder_factory;
+    std::unique_ptr<CheckpointBuilder> checkpoint_builder =
+        builder_factory.Create();
+    ASSERT_THAT((*deserialized_agg)->Report(*checkpoint_builder), IsOk());
+    absl::StatusOr<absl::Cord> checkpoint = checkpoint_builder->Build();
+    ASSERT_THAT(checkpoint, IsOk());
+    FederatedComputeCheckpointParserFactory parser_factory;
+    auto parser = parser_factory.Create(*checkpoint);
+    ASSERT_THAT(parser, IsOk());
+    EXPECT_THAT((*parser)->GetTensor("val_out"),
+                IsOkAndHolds(IsTensor<int64_t>(
+                    {static_cast<int64_t>(expected_val_out.size())},
+                    expected_val_out)));
+  }
+};
+
+TEST_F(KmsFedSqlSessionWriteWithRangeTest, AccumulateCommitSerializeSucceeds) {
+  std::string data = BuildFedSqlGroupByCheckpoint({8}, {1});
+  EXPECT_THAT(WriteWithRange(data, 1, "key_foo", 1, 3), IsOkAndHolds(Code::OK));
+  EXPECT_THAT(WriteWithRange(data, 2, "key_bar", 1, 3), IsOkAndHolds(Code::OK));
+
+  absl::StatusOr<CommitResponse> commit_response = Commit();
+  ASSERT_THAT(commit_response, IsOk());
+  EXPECT_EQ(commit_response->status().code(), Code::OK);
+  // The inputs were already aggregated during the Writes.
+  EXPECT_EQ(commit_response->stats().num_inputs_committed(), 0);
+  EXPECT_EQ(commit_response->stats().ignored_errors_size(), 0);
+
+  // The query doubles each element of the val column and sums them.
+  SerializeAndExpect({Interval<uint64_t>(1, 3)}, {4});
+}
+
+TEST_F(KmsFedSqlSessionWriteWithRangeTest, CommitsWithAdjacentRangesSucceed) {
+  std::string data = BuildFedSqlGroupByCheckpoint({8}, {1});
+  EXPECT_THAT(WriteWithRange(data, 1, "key_foo", 1, 2), IsOkAndHolds(Code::OK));
+  ASSERT_THAT(Commit(), IsOk());
+  EXPECT_THAT(WriteWithRange(data, 2, "key_bar", 2, 3), IsOkAndHolds(Code::OK));
+  ASSERT_THAT(Commit(), IsOk());
+
+  SerializeAndExpect({Interval<uint64_t>(1, 3)}, {4});
+}
+
+TEST_F(KmsFedSqlSessionWriteWithRangeTest, CommitIgnoresCommitRange) {
+  std::string data = BuildFedSqlGroupByCheckpoint({8}, {1});
+  EXPECT_THAT(WriteWithRange(data, 1, "key_foo", 1, 3), IsOkAndHolds(Code::OK));
+
+  CommitRequest commit_request;
+  FedSqlContainerCommitConfiguration commit_config = PARSE_TEXT_PROTO(R"pb(
+    range { start: 5 end: 6 }
+  )pb");
+  commit_request.mutable_configuration()->PackFrom(commit_config);
+  ASSERT_THAT(session_->Commit(commit_request, context_), IsOk());
+
+  SerializeAndExpect({Interval<uint64_t>(1, 3)}, {2});
+}
+
+TEST_F(KmsFedSqlSessionWriteWithRangeTest, SqlErrorIsReturnedInWriteResponse) {
+  // Configure a per-client SQL query that fails SQLite query evaluation when
+  // `val` is 0.
+  CreateSessionWithSql(
+      "SELECT key, CASE WHEN val = 0 THEN NULL ELSE val * 2 END AS val FROM "
+      "input");
+  std::string bad_data = BuildFedSqlGroupByCheckpoint({8}, {0});
+  std::string good_data = BuildFedSqlGroupByCheckpoint({8}, {1});
+  absl::StatusOr<Code> bad_write = WriteWithRange(bad_data, 1, "key_foo", 1, 3);
+  ASSERT_THAT(bad_write, IsOk());
+  EXPECT_NE(*bad_write, Code::OK);
+  EXPECT_THAT(WriteWithRange(good_data, 2, "key_bar", 1, 3),
+              IsOkAndHolds(Code::OK));
+
+  absl::StatusOr<CommitResponse> commit_response = Commit();
+  ASSERT_THAT(commit_response, IsOk());
+  EXPECT_EQ(commit_response->stats().ignored_errors_size(), 0);
+
+  SerializeAndExpect({Interval<uint64_t>(1, 3)}, {2});
+}
+
+TEST_F(KmsFedSqlSessionWriteWithRangeTest,
+       CommitWithAllInputsIgnoredDoesNotAddRange) {
+  CreateSessionWithSql(
+      "SELECT key, CASE WHEN val = 0 THEN NULL ELSE val * 2 END AS val FROM "
+      "input");
+  std::string bad_data = BuildFedSqlGroupByCheckpoint({8}, {0});
+  absl::StatusOr<Code> bad_write = WriteWithRange(bad_data, 1, "key_foo", 1, 3);
+  ASSERT_THAT(bad_write, IsOk());
+  EXPECT_NE(*bad_write, Code::OK);
+
+  ASSERT_THAT(Commit(), IsOk());
+
+  // The range wasn't recorded since none of its inputs were aggregated, so it
+  // can be used again.
+  std::string good_data = BuildFedSqlGroupByCheckpoint({8}, {1});
+  EXPECT_THAT(WriteWithRange(good_data, 1, "key_foo", 1, 3),
+              IsOkAndHolds(Code::OK));
+  ASSERT_THAT(Commit(), IsOk());
+
+  SerializeAndExpect({Interval<uint64_t>(1, 3)}, {2});
+}
+
+TEST_F(KmsFedSqlSessionWriteWithRangeTest, BlobIdOutsideRangeFails) {
+  std::string data = BuildFedSqlGroupByCheckpoint({8}, {1});
+  EXPECT_THAT(WriteWithRange(data, 1, "key_foo", 2, 3),
+              StatusIs(absl::StatusCode::kFailedPrecondition,
+                       HasSubstr("falling outside the range")));
+}
+
+TEST_F(KmsFedSqlSessionWriteWithRangeTest, PrivacyIdOutsideRangeFails) {
+  std::string privacy_id(16, '\x03');
+  std::string data =
+      BundleWithPrivacyId(BuildFedSqlGroupByCheckpoint({8}, {1}), privacy_id);
+  google::protobuf::Timestamp start;
+  start.set_seconds(1000);
+  google::protobuf::Timestamp end;
+  end.set_seconds(2000);
+  uint64_t hashed_privacy_id = ComputeUpper64HashedPrivacyId(privacy_id);
+
+  WriteRequest write_request = MakeAccumulateRequestWithRange(
+      data, MakeBlobMetadataWithTimeWindow(data, 1, start, end),
+      hashed_privacy_id + 1, hashed_privacy_id + 2);
+  EXPECT_THAT(
+      session_->Write(write_request, data, context_),
+      StatusIs(absl::StatusCode::kFailedPrecondition,
+               HasSubstr("hashed privacy ID falling outside the range")));
+}
+
+TEST_F(KmsFedSqlSessionWriteWithRangeTest, PrivacyIdInRangeSucceeds) {
+  std::string privacy_id(16, '\x03');
+  std::string data =
+      BundleWithPrivacyId(BuildFedSqlGroupByCheckpoint({8}, {1}), privacy_id);
+  google::protobuf::Timestamp start;
+  start.set_seconds(1000);
+  google::protobuf::Timestamp end;
+  end.set_seconds(2000);
+  uint64_t hashed_privacy_id = ComputeUpper64HashedPrivacyId(privacy_id);
+
+  WriteRequest write_request = MakeAccumulateRequestWithRange(
+      data, MakeBlobMetadataWithTimeWindow(data, 1, start, end),
+      hashed_privacy_id, hashed_privacy_id + 1);
+  absl::StatusOr<WriteFinishedResponse> write_result =
+      session_->Write(write_request, data, context_);
+  ASSERT_THAT(write_result, IsOk());
+  EXPECT_EQ(write_result->status().code(), Code::OK)
+      << write_result->status().message();
+  EXPECT_THAT(Commit(), IsOk());
+}
+
+TEST_F(KmsFedSqlSessionWriteWithRangeTest, DuplicateBlobFails) {
+  std::string data = BuildFedSqlGroupByCheckpoint({8}, {1});
+  EXPECT_THAT(WriteWithRange(data, 1, "key_foo", 1, 3), IsOkAndHolds(Code::OK));
+  EXPECT_THAT(WriteWithRange(data, 1, "key_foo", 1, 3),
+              StatusIs(absl::StatusCode::kFailedPrecondition,
+                       HasSubstr("Blob rejected due to duplicate ID")));
+}
+
+TEST_F(KmsFedSqlSessionWriteWithRangeTest,
+       RangeOverlappingCommittedRangeFails) {
+  std::string data = BuildFedSqlGroupByCheckpoint({8}, {1});
+  EXPECT_THAT(WriteWithRange(data, 1, "key_foo", 1, 3), IsOkAndHolds(Code::OK));
+  ASSERT_THAT(Commit(), IsOk());
+
+  EXPECT_THAT(WriteWithRange(data, 2, "key_bar", 2, 4),
+              StatusIs(absl::StatusCode::kFailedPrecondition,
+                       HasSubstr("overlapping a committed range")));
+}
+
+TEST_F(KmsFedSqlSessionWriteWithRangeTest, DifferentRangesBeforeCommitFail) {
+  std::string data = BuildFedSqlGroupByCheckpoint({8}, {1});
+  EXPECT_THAT(WriteWithRange(data, 1, "key_foo", 1, 2), IsOkAndHolds(Code::OK));
+  EXPECT_THAT(WriteWithRange(data, 2, "key_bar", 2, 3),
+              StatusIs(absl::StatusCode::kFailedPrecondition,
+                       HasSubstr("must have the same range")));
+}
+
+TEST_F(KmsFedSqlSessionWriteWithRangeTest, InvalidRangeFails) {
+  std::string data = BuildFedSqlGroupByCheckpoint({8}, {1});
+  EXPECT_THAT(WriteWithRange(data, 1, "key_foo", 3, 1),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+}
+
+TEST_F(KmsFedSqlSessionWriteWithRangeTest, WritesWithAndWithoutRangeFail) {
+  std::string data = BuildFedSqlGroupByCheckpoint({8}, {1});
+  FedSqlContainerWriteConfiguration config = PARSE_TEXT_PROTO(R"pb(
+    type: AGGREGATION_TYPE_ACCUMULATE
+  )pb");
+  WriteRequest write_request;
+  write_request.mutable_first_request_configuration()->PackFrom(config);
+  *write_request.mutable_first_request_metadata() =
+      MakeBlobMetadata(data, 1, "key_foo");
+  ASSERT_THAT(session_->Write(write_request, data, context_), IsOk());
+
+  EXPECT_THAT(WriteWithRange(data, 2, "key_bar", 1, 3),
+              StatusIs(absl::StatusCode::kFailedPrecondition,
+                       HasSubstr("must have a range")));
+}
+
+TEST_F(KmsFedSqlSessionWriteWithRangeTest,
+       FinalizeWithoutCommitIncludesInputsAndRange) {
+  std::string data = BuildFedSqlGroupByCheckpoint({8}, {1});
+  EXPECT_THAT(WriteWithRange(data, 1, "key_foo", 1, 3), IsOkAndHolds(Code::OK));
+
+  // The range is recorded as soon as an input in it is aggregated.
+  SerializeAndExpect({Interval<uint64_t>(1, 3)}, {2});
+}
+
 TEST_F(KmsFedSqlSessionWriteTest, MergeRangeConflict) {
   FederatedComputeCheckpointParserFactory parser_factory;
   auto input_parser =

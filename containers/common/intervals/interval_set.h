@@ -96,6 +96,21 @@ class IntervalSet {
     return it_prev->Contains(v);
   }
 
+  // Checks if the interval overlaps any interval in the set. Empty intervals
+  // don't overlap anything.
+  bool Overlaps(Interval<T> interval) const {
+    if (interval.empty()) {
+      return false;
+    }
+    // The first interval that starts after the start of the given interval.
+    auto it_next = set_.upper_bound(interval.start());
+    if (it_next != set_.end() && it_next->start() < interval.end()) {
+      return true;
+    }
+    return it_next != set_.begin() &&
+           std::prev(it_next)->end() > interval.start();
+  }
+
   // Adds a new interval to the set assuming that the interval doesn't already
   // exist or overlaps any existing interval. If the new interval overlaps with
   // any of existing intervals, this function returns false. If the new

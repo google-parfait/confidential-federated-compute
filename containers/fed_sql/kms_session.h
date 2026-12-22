@@ -23,6 +23,7 @@
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
+#include "containers/common/intervals/interval.h"
 #include "containers/common/io/tabular/row_set.h"
 #include "containers/common/local_inference/inference_model.h"
 #include "containers/common/sqlite/sqlite_adapter.h"
@@ -34,6 +35,7 @@
 #include "containers/session.h"
 #include "fcp/protos/confidentialcompute/blob_header.pb.h"
 #include "fcp/protos/confidentialcompute/confidential_transform.pb.h"
+#include "fcp/protos/confidentialcompute/fed_sql_container_config.pb.h"
 #include "fcp/protos/confidentialcompute/windowing_schedule.pb.h"
 #include "google/protobuf/message.h"
 #include "google/protobuf/repeated_ptr_field.h"
@@ -78,11 +80,13 @@ class KmsFedSqlSession final : public confidential_federated_compute::Session {
       fcp::confidentialcompute::ConfigureRequest configure_request,
       Context& context) override;
 
-  // Incorporates an input into a session. In the case of a client upload,
-  // the blob is queued to be eventually processed, but the processing may not
-  // finish until SessionCommit is called. In the case of an intermediate
-  // partial aggregate, merging with the session state is done
-  // promptly without requiring a SessionCommit call.
+  // Incorporates an input into a session. In the case of a client upload with
+  // a range in the write configuration, the blob is aggregated promptly and
+  // the range is recorded once a blob in it has been aggregated. In the case of
+  // a client upload without a range, the blob is queued to be eventually
+  // processed, but the processing may not finish until SessionCommit is
+  // called. In the case of an intermediate partial aggregate, merging with the
+  // session state is done promptly without requiring a SessionCommit call.
   //
   // Returns an error if the aggcore state may be invalid and the session
   // needs to be shut down.
@@ -97,7 +101,9 @@ class KmsFedSqlSession final : public confidential_federated_compute::Session {
       fcp::confidentialcompute::BlobMetadata input_metadata,
       Context& context) override;
 
-  // Accumulates queued blobs into the session state.
+  // Accumulates queued blobs into the session state, or, if the blobs were
+  // written with a range, ends the range so that the next Write can have a
+  // different one.
   // Returns an error if the aggcore state may be invalid and the session needs
   // to be shut down.
   absl::StatusOr<fcp::confidentialcompute::CommitResponse> Commit(
@@ -105,10 +111,24 @@ class KmsFedSqlSession final : public confidential_federated_compute::Session {
       Context& context) override;
 
  private:
+  // How AGGREGATION_TYPE_ACCUMULATE Writes are processed. Set by the first
+  // such Write in the session.
+  enum class AccumulateMode {
+    kUnset,
+    // The Writes have no range. Inputs are buffered and aggregated on Commit,
+    // which provides the range.
+    kOnCommit,
+    // The Writes have a range. Inputs are aggregated and the range is recorded
+    // during the Write, and Commit ends the range.
+    kOnWrite,
+  };
+
   // Handles AGGREGATION_TYPE_ACCUMULATE type of Write.
   absl::StatusOr<fcp::confidentialcompute::WriteFinishedResponse> Accumulate(
       fcp::confidentialcompute::BlobMetadata metadata,
-      std::string unencrypted_data);
+      std::string unencrypted_data,
+      const fcp::confidentialcompute::FedSqlContainerWriteConfiguration&
+          write_config);
   // Handles AGGREGATION_TYPE_ACCUMULATE_PRIVATE_STATE type of Write.
   absl::StatusOr<fcp::confidentialcompute::WriteFinishedResponse>
   AccumulatePrivateState(int64_t total_size_bytes, std::string release_token);
@@ -147,6 +167,12 @@ class KmsFedSqlSession final : public confidential_federated_compute::Session {
   absl::StatusOr<std::vector<absl::Status>> CommitRowsGroupingByInput(
       std::vector<Input>&& uncommitted_inputs, const Interval<uint64_t>& range);
 
+  // Runs the per-client SQL query on the input if configured, and aggregates
+  // the result. Sets `input_status` to an error if the input was ignored.
+  // Returns an error if the aggregator may be in an invalid state and the
+  // session needs to be shut down.
+  absl::Status AccumulateInput(Input input, absl::Status* input_status);
+
   // Validates that the aggregation window duration tracked in the range tracker
   // is at least min_agg_window_minutes_.
   absl::Status ValidateAggregationWindow(
@@ -170,12 +196,20 @@ class KmsFedSqlSession final : public confidential_federated_compute::Session {
   const std::vector<tensorflow_federated::aggregation::Intrinsic>& intrinsics_;
   std::optional<const SqlConfiguration> sql_configuration_;
   std::optional<InferenceRunner> inference_runner_;
+  AccumulateMode accumulate_mode_ = AccumulateMode::kUnset;
   // Partially processed uncommitted inputs that will be accumulated the next
-  // time SessionCommit is called.
+  // time SessionCommit is called. Only used in AccumulateMode::kOnCommit.
   std::vector<Input> uncommitted_inputs_;
   // Unique IDs for uncommitted inputs. In legacy mode, stores blob IDs; in
   // time-window budget mode, stores privacy IDs.
   absl::flat_hash_set<std::string> uncommitted_unique_ids_;
+  // The range of the Writes since the last Commit. Only used in
+  // AccumulateMode::kOnWrite.
+  std::optional<Interval<uint64_t>> pending_range_;
+  // Whether `pending_range_` has been added to `range_tracker_`, which happens
+  // once an input in it has been aggregated. Only used in
+  // AccumulateMode::kOnWrite.
+  bool pending_range_recorded_ = false;
   // Tracks committed ranges of blobs for this session.
   RangeTracker range_tracker_;
   // Private state.

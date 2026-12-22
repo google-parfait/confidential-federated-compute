@@ -163,6 +163,22 @@ TEST(IntervalSetTest, AddOverlapping) {
   EXPECT_EQ(set.BoundingInterval(), Interval(1, 9));
 }
 
+TEST(IntervalSetTest, Overlaps) {
+  IntervalSet<int> set({{1, 3}, {6, 9}});
+  EXPECT_TRUE(set.Overlaps({0, 2}));
+  EXPECT_TRUE(set.Overlaps({2, 7}));
+  EXPECT_TRUE(set.Overlaps({6, 9}));
+  EXPECT_TRUE(set.Overlaps({7, 8}));
+  EXPECT_TRUE(set.Overlaps({8, 10}));
+  EXPECT_TRUE(set.Overlaps({0, 10}));
+  EXPECT_FALSE(set.Overlaps({0, 1}));
+  EXPECT_FALSE(set.Overlaps({3, 6}));
+  EXPECT_FALSE(set.Overlaps({4, 5}));
+  EXPECT_FALSE(set.Overlaps({9, 10}));
+  EXPECT_FALSE(set.Overlaps({2, 2}));
+  EXPECT_FALSE(IntervalSet<int>().Overlaps({0, 10}));
+}
+
 TEST(IntervalSetTest, Merge) {
   IntervalSet<int> set1(
       {{2, 4}, {6, 8}, {12, 13}, {14, 15}, {16, 18}, {28, 36}});

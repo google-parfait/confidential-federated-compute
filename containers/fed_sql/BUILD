@@ -246,6 +246,7 @@ cc_library(
         "//containers:big_endian",
         "//containers:session",
         "//containers/common:privacy_id_utils",
+        "//containers/common/intervals:interval",
         "//containers/common/io:any_bundle",
         "//containers/common/io/tabular:input",
         "//containers/common/io/tabular:row_set",

@@ -148,6 +148,19 @@ bool UnpackAssociatedMetadata(
   return kms_associated_data.associated_metadata().UnpackTo(associated_data);
 }
 
+// Returns the value of `unique_id` that must fall in the input's range: the
+// upper 64 bits of the hashed privacy ID in time-window budget mode, or of the
+// blob ID otherwise.
+uint64_t GetRangeKey(const std::string& unique_id, bool time_window_mode) {
+  if (time_window_mode) {
+    // We use the raw SHA256 hash (not masked to coarse privacy ID granularity)
+    // because for non-overlapping ranges, each deterministic hash value falls
+    // in exactly one range, preventing duplicate processing.
+    return ComputeUpper64HashedPrivacyId(unique_id);
+  }
+  return LoadBigEndian<uint64_t>(unique_id);
+}
+
 }  // namespace
 
 KmsFedSqlSession::KmsFedSqlSession(
@@ -190,7 +203,7 @@ absl::StatusOr<WriteFinishedResponse> KmsFedSqlSession::Write(
   switch (write_config.type()) {
     case AGGREGATION_TYPE_ACCUMULATE: {
       return Accumulate(std::move(*request.mutable_first_request_metadata()),
-                        std::move(unencrypted_data));
+                        std::move(unencrypted_data), write_config);
     }
     case AGGREGATION_TYPE_MERGE: {
       return Merge(std::move(*request.mutable_first_request_metadata()),
@@ -273,8 +286,10 @@ absl::Status KmsFedSqlSession::CheckBudgetAndUpdateRangeTracker(
 }
 
 absl::StatusOr<fcp::confidentialcompute::WriteFinishedResponse>
-KmsFedSqlSession::Accumulate(fcp::confidentialcompute::BlobMetadata metadata,
-                             std::string unencrypted_data) {
+KmsFedSqlSession::Accumulate(
+    fcp::confidentialcompute::BlobMetadata metadata,
+    std::string unencrypted_data,
+    const FedSqlContainerWriteConfiguration& write_config) {
   // TODO: Use
   // https://github.com/google-parfait/federated-compute/blob/main/fcp/base/scheduler.h
   // to asynchronously handle deserializing the checkpoint when it is
@@ -286,6 +301,42 @@ KmsFedSqlSession::Accumulate(fcp::confidentialcompute::BlobMetadata metadata,
     // the session should be aborted.
     return absl::InternalError(
         "Unexpected blob metadata: must have encryption with KMS.");
+  }
+
+  // All Writes in a session must either have a range or not.
+  AccumulateMode mode = write_config.has_range() ? AccumulateMode::kOnWrite
+                                                 : AccumulateMode::kOnCommit;
+  if (accumulate_mode_ == AccumulateMode::kUnset) {
+    accumulate_mode_ = mode;
+  } else if (accumulate_mode_ != mode) {
+    return absl::FailedPreconditionError(
+        "Either all or none of the AGGREGATION_TYPE_ACCUMULATE Writes in a "
+        "session must have a range.");
+  }
+  if (mode == AccumulateMode::kOnWrite) {
+    if (write_config.range().start() > write_config.range().end()) {
+      return absl::InvalidArgumentError(
+          "The range in the write configuration must have start <= end.");
+    }
+    Interval<uint64_t> range(write_config.range().start(),
+                             write_config.range().end());
+    if (!pending_range_.has_value()) {
+      // Check the range before aggregating any inputs in it, since they can't
+      // be removed from the aggregator later. The range itself is recorded
+      // once an input in it has been aggregated, so that a range without
+      // aggregated inputs isn't recorded.
+      if (range_tracker_.GetRanges().Overlaps(range)) {
+        return absl::FailedPreconditionError(
+            absl::StrCat("Failed to write due to range [", range.start(), ", ",
+                         range.end(), ") overlapping a committed range."));
+      }
+      pending_range_ = range;
+    } else if (range != *pending_range_) {
+      return absl::FailedPreconditionError(absl::StrCat(
+          "All Writes between two Commits must have the same range. Range: [",
+          range.start(), ", ", range.end(), "), expected range: [",
+          pending_range_->start(), ", ", pending_range_->end(), ")"));
+    }
   }
 
   const auto& kms_associated_data =
@@ -346,8 +397,10 @@ KmsFedSqlSession::Accumulate(fcp::confidentialcompute::BlobMetadata metadata,
 
   // Uniqueness check: use privacy ID in time-window budget mode, blob ID
   // otherwise.
+  const bool time_window_mode =
+      range_tracker_.GetAggregationWindow().has_value();
   std::string unique_id;
-  if (range_tracker_.GetAggregationWindow().has_value()) {
+  if (time_window_mode) {
     // The privacy ID is carried in the protected metadata.
     std::optional<std::string> privacy_id;
     for (const auto& entry : protected_metadata.metadata()) {
@@ -373,6 +426,17 @@ KmsFedSqlSession::Accumulate(fcp::confidentialcompute::BlobMetadata metadata,
     unique_id = header.blob_id();
   }
 
+  if (pending_range_.has_value()) {
+    uint64_t range_key = GetRangeKey(unique_id, time_window_mode);
+    if (!pending_range_->Contains(range_key)) {
+      return absl::FailedPreconditionError(absl::StrCat(
+          "Failed to write due to ",
+          time_window_mode ? "hashed privacy ID" : "blob ID (high 8 bytes)",
+          " falling outside the range. Range: [", pending_range_->start(), ", ",
+          pending_range_->end(), ")"));
+    }
+  }
+
   if (inference_runner_.has_value()) {
     ABSL_RETURN_IF_ERROR(inference_runner_->RunInference(*input));
   }
@@ -382,7 +446,23 @@ KmsFedSqlSession::Accumulate(fcp::confidentialcompute::BlobMetadata metadata,
     return absl::FailedPreconditionError("Blob rejected due to duplicate ID");
   }
 
-  uncommitted_inputs_.push_back(*std::move(input));
+  if (accumulate_mode_ == AccumulateMode::kOnWrite) {
+    absl::Status input_status;
+    ABSL_RETURN_IF_ERROR(AccumulateInput(*std::move(input), &input_status));
+    if (!input_status.ok()) {
+      return ToWriteFinishedResponse(std::move(input_status));
+    }
+    if (!pending_range_recorded_) {
+      if (!range_tracker_.AddRange(pending_range_->start(),
+                                   pending_range_->end())) {
+        return absl::FailedPreconditionError(
+            "Failed to write due to conflicting ranges");
+      }
+      pending_range_recorded_ = true;
+    }
+  } else {
+    uncommitted_inputs_.push_back(*std::move(input));
+  }
 
   return ToWriteFinishedResponse(absl::OkStatus(), unencrypted_data_size);
 }
@@ -475,74 +555,77 @@ KmsFedSqlSession::CommitRowsGroupingByInput(
     std::vector<Input>&& uncommitted_inputs, const Interval<uint64_t>& range) {
   std::vector<absl::Status> ignored_errors;
 
+  const bool time_window_mode =
+      range_tracker_.GetAggregationWindow().has_value();
   for (const auto& unique_id : uncommitted_unique_ids_) {
-    if (range_tracker_.GetAggregationWindow().has_value()) {
-      // Check that the hashed privacy ID falls in the assigned range. We use
-      // the raw SHA256 hash (not masked to coarse privacy ID granularity)
-      // because for non-overlapping ranges, each deterministic hash value falls
-      // in exactly one range, preventing duplicate processing.
-      uint64_t hashed_privacy_id = ComputeUpper64HashedPrivacyId(unique_id);
-      if (!range.Contains(hashed_privacy_id)) {
-        return absl::FailedPreconditionError(absl::StrCat(
-            "Failed to commit due to hashed privacy ID falling outside the "
-            "range. Range: [",
-            range.start(), ", ", range.end(), ")"));
-      }
-    } else {
-      // Legacy mode: iterate over uncommitted_unique_ids_ and check that
-      // they're in the specified range.
-      uint64_t blob_id_high64 = LoadBigEndian<uint64_t>(unique_id);
-      if (!range.Contains(blob_id_high64)) {
-        return absl::FailedPreconditionError(
-            absl::StrCat("Failed to commit due to blob ID conflicting with the "
-                         "range. Range: [",
-                         range.start(), ", ", range.end(),
-                         "), blob id (high 8 bytes): ", blob_id_high64));
-      }
+    uint64_t range_key = GetRangeKey(unique_id, time_window_mode);
+    if (range.Contains(range_key)) {
+      continue;
     }
+    if (time_window_mode) {
+      return absl::FailedPreconditionError(absl::StrCat(
+          "Failed to commit due to hashed privacy ID falling outside the "
+          "range. Range: [",
+          range.start(), ", ", range.end(), ")"));
+    }
+    return absl::FailedPreconditionError(
+        absl::StrCat("Failed to commit due to blob ID conflicting with the "
+                     "range. Range: [",
+                     range.start(), ", ", range.end(),
+                     "), blob id (high 8 bytes): ", range_key));
   }
 
   for (auto& uncommitted_input : uncommitted_inputs) {
-    std::unique_ptr<CheckpointParser> parser;
-    // Execute the per-client SQL query if configured on each uncommitted blob.
-    if (sql_configuration_.has_value()) {
-      ABSL_ASSIGN_OR_RETURN(RowSet row_set, RowSet::Create(&uncommitted_input));
-      absl::StatusOr<std::vector<Tensor>> sql_result =
-          SqliteAdapter::ExecuteQuery(*sql_configuration_, row_set);
-      if (!sql_result.ok()) {
-        // Ignore this blob, but continue processing other blobs.
-        ignored_errors.push_back(sql_result.status());
-        continue;
-      }
-      parser =
-          std::make_unique<InMemoryCheckpointParser>(*std::move(sql_result));
-    } else {
-      absl::StatusOr<std::vector<Tensor>> tensors =
-          std::move(uncommitted_input).MoveToTensors();
-      if (!tensors.ok()) {
-        // Ignore this blob, but continue processing other blobs.
-        ignored_errors.push_back(tensors.status());
-        continue;
-      }
-      parser = std::make_unique<InMemoryCheckpointParser>(*std::move(tensors));
-    }
-
-    absl::Status accumulate_status = aggregator_->Accumulate(*parser);
-    // Use the "Invalid Argument" error code to detect bad inputs
-    if (accumulate_status.code() == absl::StatusCode::kInvalidArgument) {
-      LOG(INFO) << "Invalid input skipped";
-      ignored_errors.push_back(accumulate_status);
-      continue;
-    }
-    // For other bad codes, the session is terminated since we can't guarantee
-    // that the aggregator is in a valid state.
-    if (!accumulate_status.ok()) {
-      return absl::InvalidArgumentError(
-          absl::StrCat("Failed to accumulate SQL query results: ",
-                       accumulate_status.message()));
+    absl::Status input_status;
+    ABSL_RETURN_IF_ERROR(
+        AccumulateInput(std::move(uncommitted_input), &input_status));
+    if (!input_status.ok()) {
+      // Ignore this blob, but continue processing other blobs.
+      ignored_errors.push_back(std::move(input_status));
     }
   }
   return ignored_errors;
+}
+
+absl::Status KmsFedSqlSession::AccumulateInput(Input input,
+                                               absl::Status* input_status) {
+  std::unique_ptr<CheckpointParser> parser;
+  // Execute the per-client SQL query if configured.
+  if (sql_configuration_.has_value()) {
+    ABSL_ASSIGN_OR_RETURN(RowSet row_set, RowSet::Create(&input));
+    absl::StatusOr<std::vector<Tensor>> sql_result =
+        SqliteAdapter::ExecuteQuery(*sql_configuration_, row_set);
+    if (!sql_result.ok()) {
+      *input_status = sql_result.status();
+      return absl::OkStatus();
+    }
+    parser = std::make_unique<InMemoryCheckpointParser>(*std::move(sql_result));
+  } else {
+    absl::StatusOr<std::vector<Tensor>> tensors =
+        std::move(input).MoveToTensors();
+    if (!tensors.ok()) {
+      *input_status = tensors.status();
+      return absl::OkStatus();
+    }
+    parser = std::make_unique<InMemoryCheckpointParser>(*std::move(tensors));
+  }
+
+  absl::Status accumulate_status = aggregator_->Accumulate(*parser);
+  // Use the "Invalid Argument" error code to detect bad inputs
+  if (accumulate_status.code() == absl::StatusCode::kInvalidArgument) {
+    LOG(INFO) << "Invalid input skipped";
+    *input_status = std::move(accumulate_status);
+    return absl::OkStatus();
+  }
+  // For other bad codes, the session is terminated since we can't guarantee
+  // that the aggregator is in a valid state.
+  if (!accumulate_status.ok()) {
+    return absl::InvalidArgumentError(
+        absl::StrCat("Failed to accumulate SQL query results: ",
+                     accumulate_status.message()));
+  }
+  *input_status = absl::OkStatus();
+  return absl::OkStatus();
 }
 
 absl::StatusOr<CommitResponse> KmsFedSqlSession::Commit(
@@ -551,6 +634,15 @@ absl::StatusOr<CommitResponse> KmsFedSqlSession::Commit(
   if (!commit_request.configuration().UnpackTo(&commit_config)) {
     return absl::InvalidArgumentError(
         "Failed to parse FedSqlContainerCommitConfiguration.");
+  }
+
+  if (accumulate_mode_ == AccumulateMode::kOnWrite) {
+    // The inputs were aggregated and their range recorded during the Writes,
+    // so the commit configuration isn't used. Commit only ends the range.
+    pending_range_.reset();
+    pending_range_recorded_ = false;
+    uncommitted_unique_ids_.clear();
+    return ToCommitResponse(absl::OkStatus());
   }
 
   Interval<uint64_t> range(commit_config.range().start(),
