@@ -20,11 +20,13 @@
 #include <vector>
 
 #include "absl/log/log.h"
+#include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/str_format.h"
+#include "absl/strings/string_view.h"
 #include "absl/types/variant.h"
-#include "containers/common/io/checkpoint_utils.h"
 #include "containers/common/io/tabular/row_view.h"
 #include "fcp/confidentialcompute/constants.h"
 #include "google/protobuf/descriptor.h"
@@ -47,6 +49,32 @@ using ::tensorflow_federated::aggregation::Tensor;
 // Used only for naming; the type itself is encoded in
 // ColumnDescriptor::column_type.
 constexpr char kEnumAsStringSuffix[] = "_as_str";
+
+// Extracts the event time column from a client upload checkpoint.
+// The tensor fully qualified name is
+// `<on_device_query_name>/confidential_compute_event_time`. Validates that the
+// tensor exists, is a string tensor, and has exactly one dimension.
+// TODO: Simplify once CheckpointParser::GetTensor supports validating the
+// expected DataType and TensorShape.
+absl::StatusOr<Tensor> GetEventTime(
+    tensorflow_federated::aggregation::CheckpointParser& parser,
+    absl::string_view on_device_query_name) {
+  // All checkpoints, including message-based ones, represent the event time as
+  // a 1D string Tensor.
+  const std::string time_tensor_name =
+      absl::StrCat(on_device_query_name, "/",
+                   fcp::confidential_compute::kEventTimeColumnName);
+  ABSL_ASSIGN_OR_RETURN(Tensor time_tensor, parser.GetTensor(time_tensor_name));
+  if (time_tensor.dtype() != DataType::DT_STRING) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "`%s` tensor must be a string tensor", time_tensor_name));
+  }
+  if (time_tensor.shape().dim_sizes().size() != 1) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "`%s` tensor must have one dimension", time_tensor_name));
+  }
+  return time_tensor;
+}
 
 absl::Status ValidateMessageRows(
     absl::Span<const std::unique_ptr<Message>> messages,

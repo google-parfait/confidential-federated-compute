@@ -24,15 +24,13 @@
 #include "containers/fns/map_fn.h"
 #include "containers/metadata/testing/test_utils.h"
 #include "containers/testing/mocks.h"
+#include "fcp/aggregation/core/mutable_string_data.h"
+#include "fcp/aggregation/core/tensor.h"
 #include "fcp/confidentialcompute/constants.h"
 #include "fcp/protos/confidentialcompute/confidential_transform.pb.h"
 #include "fcp/protos/confidentialcompute/tee_payload_metadata.pb.h"
 #include "gmock/gmock.h"
 #include "google/rpc/code.pb.h"
-#include "tensorflow_federated/cc/core/impl/aggregation/core/mutable_string_data.h"
-#include "tensorflow_federated/cc/core/impl/aggregation/core/tensor.h"
-#include "tensorflow_federated/cc/core/impl/aggregation/protocol/federated_compute_checkpoint_builder.h"
-#include "tensorflow_federated/cc/core/impl/aggregation/testing/test_data.h"
 #include "testing/parse_text_proto.h"
 
 namespace confidential_federated_compute::metadata {
@@ -45,10 +43,11 @@ using ::confidential_federated_compute::fns::WriteConfigurationMap;
 using ::confidential_federated_compute::metadata::testing::BuildCheckpoint;
 using ::confidential_federated_compute::metadata::testing::
     BuildCheckpointFromTensors;
-using ::confidential_federated_compute::metadata::testing::BuildIntTensor;
-using ::confidential_federated_compute::metadata::testing::BuildStringTensor;
 using ::confidential_federated_compute::metadata::testing::EqualsEventTimeRange;
 using ::confidential_federated_compute::metadata::testing::LowerNBitsAreZero;
+using ::fcp::aggregation::DataType;
+using ::fcp::aggregation::MutableStringData;
+using ::fcp::aggregation::Tensor;
 using ::fcp::confidential_compute::kEventTimeColumnName;
 using ::fcp::confidential_compute::kPrivacyIdColumnName;
 using ::fcp::confidentialcompute::BlobMetadata;
@@ -58,12 +57,6 @@ using ::fcp::confidentialcompute::PayloadMetadataSet;
 using ::fcp::confidentialcompute::WriteFinishedResponse;
 using ::fcp::confidentialcompute::WriteRequest;
 using ::google::protobuf::Any;
-using ::tensorflow_federated::aggregation::CreateTestData;
-using ::tensorflow_federated::aggregation::DataType;
-using ::tensorflow_federated::aggregation::
-    FederatedComputeCheckpointBuilderFactory;
-using ::tensorflow_federated::aggregation::MutableStringData;
-using ::tensorflow_federated::aggregation::Tensor;
 using ::testing::_;
 using ::testing::DoAll;
 using ::testing::Eq;
@@ -410,9 +403,9 @@ TEST_F(MetadataMapFnTest, MapFailsWithInvalidEventTimeFormat) {
 }
 
 TEST_F(MetadataMapFnTest, MapFailsIfPrivacyIdIsMissing) {
-  Tensor event_times_tensor = BuildStringTensor(
-      absl::StrCat(on_device_query_name_, "/", kEventTimeColumnName),
-      {"2025-01-01T12:00:00+00:00"});
+  Tensor event_times_tensor(
+      {"2025-01-01T12:00:00+00:00"},
+      absl::StrCat(on_device_query_name_, "/", kEventTimeColumnName));
   std::vector<Tensor> tensors;
   tensors.push_back(std::move(event_times_tensor));
   std::string checkpoint = BuildCheckpointFromTensors(std::move(tensors));
@@ -426,8 +419,7 @@ TEST_F(MetadataMapFnTest, MapFailsIfPrivacyIdIsMissing) {
 }
 
 TEST_F(MetadataMapFnTest, MapFailsIfEventTimeIsMissing) {
-  Tensor privacy_id_tensor =
-      BuildStringTensor(kPrivacyIdColumnName, {"16byteprivacyid1"});
+  Tensor privacy_id_tensor({"16byteprivacyid1"}, kPrivacyIdColumnName);
   std::vector<Tensor> tensors;
   tensors.push_back(std::move(privacy_id_tensor));
   std::string checkpoint = BuildCheckpointFromTensors(std::move(tensors));
@@ -457,10 +449,10 @@ TEST_F(MetadataMapFnTest, MapFailsIfOnDeviceQueryNameDoesNotMatch) {
 }
 
 TEST_F(MetadataMapFnTest, MapFailsIfPrivacyIdHasWrongType) {
-  Tensor privacy_id_tensor = BuildIntTensor(kPrivacyIdColumnName, {123});
-  Tensor event_times_tensor = BuildStringTensor(
-      absl::StrCat(on_device_query_name_, "/", kEventTimeColumnName),
-      {"2025-01-01T12:00:00+00:00"});
+  Tensor privacy_id_tensor({int64_t{123}}, kPrivacyIdColumnName);
+  Tensor event_times_tensor(
+      {"2025-01-01T12:00:00+00:00"},
+      absl::StrCat(on_device_query_name_, "/", kEventTimeColumnName));
   std::vector<Tensor> tensors;
   tensors.push_back(std::move(privacy_id_tensor));
   tensors.push_back(std::move(event_times_tensor));
@@ -475,10 +467,10 @@ TEST_F(MetadataMapFnTest, MapFailsIfPrivacyIdHasWrongType) {
 }
 
 TEST_F(MetadataMapFnTest, MapFailsIfEventTimeHasWrongType) {
-  Tensor privacy_id_tensor =
-      BuildStringTensor(kPrivacyIdColumnName, {"16byteprivacyid1"});
-  Tensor event_times_tensor = BuildIntTensor(
-      absl::StrCat(on_device_query_name_, "/", kEventTimeColumnName), {123});
+  Tensor privacy_id_tensor({"16byteprivacyid1"}, kPrivacyIdColumnName);
+  Tensor event_times_tensor(
+      {int64_t{123}},
+      absl::StrCat(on_device_query_name_, "/", kEventTimeColumnName));
   std::vector<Tensor> tensors;
   tensors.push_back(std::move(privacy_id_tensor));
   tensors.push_back(std::move(event_times_tensor));
@@ -494,11 +486,11 @@ TEST_F(MetadataMapFnTest, MapFailsIfEventTimeHasWrongType) {
 }
 
 TEST_F(MetadataMapFnTest, MapFailsIfPrivacyIdHasWrongShape) {
-  Tensor privacy_id_tensor = BuildStringTensor(
-      kPrivacyIdColumnName, {"16byteprivacyid1", "16byteprivacyid2"});
-  Tensor event_times_tensor = BuildStringTensor(
-      absl::StrCat(on_device_query_name_, "/", kEventTimeColumnName),
-      {"2025-01-01T12:00:00+00:00"});
+  Tensor privacy_id_tensor({"16byteprivacyid1", "16byteprivacyid2"},
+                           kPrivacyIdColumnName);
+  Tensor event_times_tensor(
+      {"2025-01-01T12:00:00+00:00"},
+      absl::StrCat(on_device_query_name_, "/", kEventTimeColumnName));
   std::vector<Tensor> tensors;
   tensors.push_back(std::move(privacy_id_tensor));
   tensors.push_back(std::move(event_times_tensor));
@@ -513,8 +505,7 @@ TEST_F(MetadataMapFnTest, MapFailsIfPrivacyIdHasWrongShape) {
 }
 
 TEST_F(MetadataMapFnTest, MapFailsIfEventTimeHasWrongShape) {
-  Tensor privacy_id_tensor =
-      BuildStringTensor(kPrivacyIdColumnName, {"16byteprivacyid1"});
+  Tensor privacy_id_tensor({"16byteprivacyid1"}, kPrivacyIdColumnName);
   auto data = std::make_unique<MutableStringData>(1);
   data->Add("2025-01-01T12:00:00+00:00");
   absl::StatusOr<Tensor> event_times_tensor =
