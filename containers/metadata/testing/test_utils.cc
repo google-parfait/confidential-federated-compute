@@ -21,53 +21,24 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/cord.h"
 #include "absl/strings/str_cat.h"
+#include "fcp/aggregation/checkpoint/federated_compute_checkpoint_builder.h"
+#include "fcp/aggregation/core/tensor.h"
 #include "fcp/confidentialcompute/constants.h"
 #include "fcp/confidentialcompute/crypto.h"
 #include "fcp/protos/confidentialcompute/blob_header.pb.h"
 #include "fcp/protos/confidentialcompute/confidential_transform.pb.h"
 #include "fcp/protos/confidentialcompute/tee_payload_metadata.pb.h"
-#include "tensorflow_federated/cc/core/impl/aggregation/core/mutable_string_data.h"
-#include "tensorflow_federated/cc/core/impl/aggregation/core/tensor.h"
-#include "tensorflow_federated/cc/core/impl/aggregation/protocol/federated_compute_checkpoint_builder.h"
-#include "tensorflow_federated/cc/core/impl/aggregation/testing/test_data.h"
 
 namespace confidential_federated_compute::metadata::testing {
 
+using ::fcp::aggregation::FederatedComputeCheckpointBuilderFactory;
+using ::fcp::aggregation::Tensor;
 using ::fcp::confidential_compute::EncryptMessageResult;
 using ::fcp::confidential_compute::kEventTimeColumnName;
 using ::fcp::confidential_compute::kPrivacyIdColumnName;
 using ::fcp::confidential_compute::MessageEncryptor;
 using ::fcp::confidentialcompute::BlobHeader;
 using ::fcp::confidentialcompute::BlobMetadata;
-using ::tensorflow_federated::aggregation::CreateTestData;
-using ::tensorflow_federated::aggregation::DataType;
-using ::tensorflow_federated::aggregation::
-    FederatedComputeCheckpointBuilderFactory;
-using ::tensorflow_federated::aggregation::MutableStringData;
-using ::tensorflow_federated::aggregation::Tensor;
-
-Tensor BuildStringTensor(std::string name, std::vector<std::string> values) {
-  auto data = std::make_unique<MutableStringData>(values.size());
-  for (auto& value : values) {
-    data->Add(std::move(value));
-  }
-
-  absl::StatusOr<Tensor> tensor =
-      Tensor::Create(DataType::DT_STRING, {static_cast<int64_t>(values.size())},
-                     std::move(data));
-  CHECK_OK(tensor.status());
-  CHECK_OK(tensor->set_name(std::move(name)));
-  return *std::move(tensor);
-}
-
-Tensor BuildIntTensor(std::string name, std::initializer_list<int64_t> values) {
-  absl::StatusOr<Tensor> tensor =
-      Tensor::Create(DataType::DT_INT64, {(int64_t)values.size()},
-                     CreateTestData<int64_t>(values));
-  CHECK_OK(tensor.status());
-  CHECK_OK(tensor->set_name(std::move(name)));
-  return *std::move(tensor);
-}
 
 std::string BuildCheckpointFromTensors(std::vector<Tensor> tensors) {
   FederatedComputeCheckpointBuilderFactory builder_factory;
@@ -115,14 +86,11 @@ std::string BuildCheckpoint(std::string privacy_id_val,
                             absl::string_view on_device_query_name) {
   std::vector<Tensor> tensors;
 
-  Tensor privacy_id_tensor =
-      BuildStringTensor(kPrivacyIdColumnName, {privacy_id_val});
-  tensors.push_back(std::move(privacy_id_tensor));
-
-  Tensor event_times_tensor = BuildStringTensor(
-      absl::StrCat(on_device_query_name, "/", kEventTimeColumnName),
-      event_times);
-  tensors.push_back(std::move(event_times_tensor));
+  tensors.emplace_back(std::vector<std::string>{std::move(privacy_id_val)},
+                       kPrivacyIdColumnName);
+  tensors.emplace_back(
+      std::move(event_times),
+      absl::StrCat(on_device_query_name, "/", kEventTimeColumnName));
   return BuildCheckpointFromTensors(std::move(tensors));
 }
 

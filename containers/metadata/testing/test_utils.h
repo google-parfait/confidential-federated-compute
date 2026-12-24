@@ -19,15 +19,15 @@
 #include <vector>
 
 #include "absl/status/statusor.h"
+#include "fcp/aggregation/core/tensor.h"
 #include "fcp/protos/confidentialcompute/confidential_transform.pb.h"
 #include "fcp/protos/confidentialcompute/tee_payload_metadata.pb.h"
 #include "gmock/gmock.h"
-#include "tensorflow_federated/cc/core/impl/aggregation/core/tensor.h"
 
 namespace confidential_federated_compute::metadata::testing {
 
+using ::fcp::aggregation::Tensor;
 using ::fcp::confidentialcompute::BlobMetadata;
-using ::tensorflow_federated::aggregation::Tensor;
 
 MATCHER_P(LowerNBitsAreZero, n, "") {
   if (n < 0 || n > 64) {
@@ -68,12 +68,6 @@ MATCHER_P6(EqualsEventTimeRange, start_year, start_month, start_day, end_year,
   }
   return start_matches && end_matches;
 }
-
-// TODO: remove these when an upcoming change lands that makes these
-// unnecessary (Tensor will have constructors to create 1D tensors directly)
-Tensor BuildStringTensor(std::string name, std::vector<std::string> values);
-
-Tensor BuildIntTensor(std::string name, std::initializer_list<int64_t> values);
 
 std::string BuildCheckpointFromTensors(std::vector<Tensor> tensors);
 

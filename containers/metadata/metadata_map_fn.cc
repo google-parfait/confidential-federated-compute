@@ -15,27 +15,35 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/numeric/bits.h"
+#include "absl/status/status.h"
 #include "absl/status/status_macros.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "containers/big_endian.h"
-#include "containers/common/io/checkpoint_utils.h"
 #include "containers/common/privacy_id_utils.h"
 #include "containers/fns/fn.h"
 #include "containers/fns/map_fn.h"
+#include "fcp/aggregation/checkpoint/checkpoint_parser.h"
+#include "fcp/aggregation/checkpoint/federated_compute_checkpoint_parser.h"
+#include "fcp/aggregation/core/datatype.h"
+#include "fcp/aggregation/core/tensor.h"
 #include "fcp/base/digest.h"
 #include "fcp/confidentialcompute/constants.h"
 #include "fcp/confidentialcompute/time_window_utilities.h"
 #include "fcp/protos/confidentialcompute/blob_header.pb.h"
 #include "fcp/protos/confidentialcompute/tee_payload_metadata.pb.h"
-#include "tensorflow_federated/cc/core/impl/aggregation/core/tensor.h"
-#include "tensorflow_federated/cc/core/impl/aggregation/protocol/federated_compute_checkpoint_parser.h"
 
 namespace confidential_federated_compute::metadata {
 namespace {
 using ::confidential_federated_compute::Session;
 using KV = ::confidential_federated_compute::Session::KV;
 using ::confidential_federated_compute::fns::WriteConfigurationMap;
+using ::fcp::aggregation::CheckpointParser;
+using ::fcp::aggregation::DataType;
+using ::fcp::aggregation::FederatedComputeCheckpointParserFactory;
+using ::fcp::aggregation::Tensor;
 using ::fcp::client::EventTimeRange;
 using ::fcp::confidential_compute::kEventTimeColumnName;
 using ::fcp::confidential_compute::kPrivacyIdColumnName;
@@ -48,10 +56,47 @@ using ::fcp::confidentialcompute::MetadataContainerInitializationConfig;
 using ::fcp::confidentialcompute::PayloadMetadataSet;
 using ::fcp::confidentialcompute::ReadResponse;
 using ::fcp::confidentialcompute::TeePayloadMetadata;
-using ::tensorflow_federated::aggregation::CheckpointParser;
-using ::tensorflow_federated::aggregation::
-    FederatedComputeCheckpointParserFactory;
-using ::tensorflow_federated::aggregation::Tensor;
+
+// Extracts the Privacy ID from a client upload checkpoint.
+// Validates that the `confidential_compute_privacy_id` tensor exists, is a
+// string tensor, and is a scalar.
+// TODO: Simplify once CheckpointParser::GetTensor supports validating the
+// expected DataType and TensorShape.
+absl::StatusOr<std::string> GetPrivacyId(CheckpointParser& parser) {
+  ABSL_ASSIGN_OR_RETURN(Tensor privacy_id_tensor,
+                        parser.GetTensor(kPrivacyIdColumnName));
+  if (privacy_id_tensor.dtype() != DataType::DT_STRING) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "`%s` tensor must be a string tensor", kPrivacyIdColumnName));
+  }
+  if (!privacy_id_tensor.is_scalar()) {
+    return absl::InvalidArgumentError(
+        absl::StrFormat("`%s` tensor must be a scalar", kPrivacyIdColumnName));
+  }
+  return std::string(privacy_id_tensor.AsScalar<absl::string_view>());
+}
+
+// Extracts the event time column from a client upload checkpoint.
+// The tensor fully qualified name is
+// `<on_device_query_name>/confidential_compute_event_time`. Validates that the
+// tensor exists, is a string tensor, and has exactly one dimension.
+// TODO: Simplify once CheckpointParser::GetTensor supports validating the
+// expected DataType and TensorShape.
+absl::StatusOr<Tensor> GetEventTime(CheckpointParser& parser,
+                                    absl::string_view on_device_query_name) {
+  const std::string time_tensor_name =
+      absl::StrCat(on_device_query_name, "/", kEventTimeColumnName);
+  ABSL_ASSIGN_OR_RETURN(Tensor time_tensor, parser.GetTensor(time_tensor_name));
+  if (time_tensor.dtype() != DataType::DT_STRING) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "`%s` tensor must be a string tensor", time_tensor_name));
+  }
+  if (time_tensor.shape().dim_sizes().size() != 1) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "`%s` tensor must have one dimension", time_tensor_name));
+  }
+  return time_tensor;
+}
 
 absl::StatusOr<uint64_t> GetUpper64HashedPrivacyId(CheckpointParser& parser) {
   ABSL_ASSIGN_OR_RETURN(std::string privacy_id, GetPrivacyId(parser));
